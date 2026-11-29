@@ -20,13 +20,20 @@ set_source_files_properties(HorizonUpdater.cpp PROPERTIES COMPILE_DEFINITIONS
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/UsbHsFs.cmake")
 
-set_source_files_properties(HorizonException.cpp HorizonExceptionEntry.S
+set_source_files_properties(HorizonCores.cpp HorizonException.cpp HorizonExceptionEntry.S
 	PROPERTIES COMPILE_OPTIONS "-fno-lto")
 
 target_include_directories(armsx2 PRIVATE ${CMAKE_SOURCE_DIR})
 
-# HorizonCores moves helper threads off the EE core as they start; wrap every pthread_create in the link.
-target_link_options(armsx2 PRIVATE "-Wl,--wrap=pthread_create")
+# HorizonCores intercepts every thread creation and affinity syscall across ARMSX2, PCSX2,
+# libnx newlib, libusbhsfs, Mesa/NXVK, and curl so all auxiliary threads are born directly
+# on Core 3 (mask 0x8) and never disturb dedicated Cores 0 (EE), 1 (MTVU), or 2 (MTGS).
+target_link_options(armsx2 PRIVATE
+	"-Wl,--wrap=pthread_create"
+	"-Wl,--wrap=threadCreate"
+	"-Wl,--wrap=svcSetThreadCoreMask"
+	"-Wl,--wrap=threadClose"
+)
 
 set(ARMSX2_CORE_LINK_TARGETS PCSX2)
 if(TARGET PCSX2_LTO)

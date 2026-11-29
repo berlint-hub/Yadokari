@@ -97,6 +97,12 @@ private:
 
 	VkPipelineCache m_pipeline_cache = VK_NULL_HANDLE;
 	bool m_pipeline_cache_dirty = false;
+
+#ifdef __SWITCH__
+	std::vector<u8> m_blob_ram;
+	u32 m_blob_next_offset = 0;
+	bool m_async_blob_io = false;
+#endif
 };
 
 extern std::unique_ptr<VKShaderCache> g_vulkan_shader_cache;

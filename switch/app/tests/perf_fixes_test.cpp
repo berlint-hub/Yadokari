@@ -470,7 +470,33 @@ namespace
 		static_assert(three_applet.helper_mask == 0x4u);
 		static_assert(three_applet.helper_preferred_core == 2);
 
+		// 4. threadCreate() cpuid clamping: libnx newlib.c and libusbhsfs pass cpuid=-2 (default Core 0);
+		//    ClampHelperCreateCpuId must spawn them directly on Core 3 in 4-core mode (Core 2 in 3-core mode).
+		static_assert(HorizonCores::ClampHelperCreateCpuId(-2, four_on) == 3);
+		static_assert(HorizonCores::ClampHelperCreateCpuId(0, four_on) == 3);
+		static_assert(HorizonCores::ClampHelperCreateCpuId(-2, four_off) == 2);
+
+		// 5. svcSetThreadCoreMask() clamping: external (-1, 0xF) calls on helper threads clamp to (3, 0x8),
+		//    while dedicated EE/MTVU/MTGS threads preserve their exact single-core assignments.
+		constexpr auto clamped_helper = HorizonCores::ClampThreadCoreMask(false, -1, 0xFu, four_on);
+		static_assert(clamped_helper.preferred_core == 3 && clamped_helper.affinity_mask == 0x8u);
+		constexpr auto dedicated_ee = HorizonCores::ClampThreadCoreMask(true, 0, 0x1u, four_on);
+		static_assert(dedicated_ee.preferred_core == 0 && dedicated_ee.affinity_mask == 0x1u);
+		constexpr auto dedicated_vu = HorizonCores::ClampThreadCoreMask(true, 1, 0x2u, four_on);
+		static_assert(dedicated_vu.preferred_core == 1 && dedicated_vu.affinity_mask == 0x2u);
+		constexpr auto dedicated_gs = HorizonCores::ClampThreadCoreMask(true, 2, 0x4u, four_on);
+		static_assert(dedicated_gs.preferred_core == 2 && dedicated_gs.affinity_mask == 0x4u);
+
+		// 6. SetAffinity(0) unpinning roles: CPU stays on Core 0 (0x1), GS stays on Core 2 (0x4),
+		//    and idle MTVU (when vuThread=false or VM stopped) + Helper threads go to Core 3 (0x8).
+		static_assert(HorizonCores::ComputeUnpinnedRoleMask(HorizonCores::EmuThreadRole::CPU, 0xFull, 0x8u) == 0x1ull);
+		static_assert(HorizonCores::ComputeUnpinnedRoleMask(HorizonCores::EmuThreadRole::GS, 0xFull, 0x8u) == 0x4ull);
+		static_assert(HorizonCores::ComputeUnpinnedRoleMask(HorizonCores::EmuThreadRole::MTVU, 0xFull, 0x8u) == 0x8ull);
+		static_assert(HorizonCores::ComputeUnpinnedRoleMask(HorizonCores::EmuThreadRole::Helper, 0xFull, 0x8u) == 0x8ull);
+		static_assert(HorizonCores::ComputeUnpinnedRoleMask(HorizonCores::EmuThreadRole::MTVU, 0x7ull, 0x4u) == 0x4ull);
+
 		assert(four_on.helper_mask == 0x8u && four_off.helper_mask == 0x4u && three_applet.helper_mask == 0x4u);
+		assert(clamped_helper.affinity_mask == 0x8u && dedicated_gs.affinity_mask == 0x4u);
 	}
 
 	void TestSpscAudioChunkQueue()

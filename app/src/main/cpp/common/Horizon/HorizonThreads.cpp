@@ -179,30 +179,6 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 		return false;
 	}
 
-	HorizonCores::SetDedicatedEmuThread(m_native_handle, true);
-
-	// Zero mask for unpin: when 4-core mode is active, keep unpinned EE/VU1/GS threads on cores 0-2
-	// so Core 3 remains reserved exclusively for audio and background threads.
-	u64 unpinned_mask = allowed_cores;
-	if (HorizonCores::IsFourCoreModeActive())
-	{
-		const u64 emu_only = allowed_cores & ~static_cast<u64>(HorizonCores::GetHelperCoreMask());
-		if (emu_only != 0)
-			unpinned_mask = emu_only;
-	}
-
-	const u64 mask = (processor_mask != 0) ? (processor_mask & allowed_cores) : unpinned_mask;
-	if (mask == 0)
-	{
-		Console.Warning("SetAffinity(0x%llx): no requested core is grantable (allowed 0x%llx). "
-						"Thread left unpinned.",
-			static_cast<unsigned long long>(processor_mask),
-			static_cast<unsigned long long>(allowed_cores));
-		return false;
-	}
-
-	const s32 preferred_core = __builtin_ctzll(mask);
-
 	Handle handle;
 	if ((void*)pthread_self() == m_native_handle)
 	{
@@ -214,7 +190,6 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 		const auto it = s_thread_handle_map.find(m_native_handle);
 		if (it == s_thread_handle_map.end())
 		{
-
 			Console.Warning("SetAffinity(0x%llx): thread is not registered.",
 				static_cast<unsigned long long>(processor_mask));
 			return false;
@@ -222,7 +197,35 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 		handle = it->second;
 	}
 
-	const Result rc = svcSetThreadCoreMask(handle, preferred_core, static_cast<u32>(mask));
+	u64 mask = 0;
+	if (processor_mask != 0)
+	{
+		mask = processor_mask & allowed_cores;
+		if (mask == 0)
+		{
+			Console.Warning("SetAffinity(0x%llx): no requested core is grantable (allowed 0x%llx). "
+							"Thread left unpinned.",
+				static_cast<unsigned long long>(processor_mask),
+				static_cast<unsigned long long>(allowed_cores));
+			return false;
+		}
+		HorizonCores::SetDedicatedEmuThread(m_native_handle, true);
+	}
+	else
+	{
+		// Zero mask (unpin): keep CPU on Core 0 and GS on Core 2, and move idle/unpinned
+		// threads (including MTVU when vuThread is disabled or VM is stopped) onto Core 3.
+		const HorizonCores::EmuThreadRole role = HorizonCores::GetThreadRole(m_native_handle);
+		const bool keep_dedicated =
+			(role == HorizonCores::EmuThreadRole::CPU || role == HorizonCores::EmuThreadRole::GS);
+		HorizonCores::SetDedicatedEmuThread(m_native_handle, keep_dedicated);
+		mask = HorizonCores::ComputeUnpinnedRoleMask(role, allowed_cores, HorizonCores::GetHelperCoreMask());
+		if (mask == 0)
+			return false;
+	}
+
+	const s32 preferred_core = __builtin_ctzll(mask);
+	const Result rc = HorizonCores::SetDedicatedThreadCoreMask(handle, preferred_core, static_cast<u32>(mask));
 	if (R_FAILED(rc))
 	{
 		Console.Warning("SetAffinity: svcSetThreadCoreMask(core %d, mask 0x%llx) failed: 0x%08x; "
@@ -338,18 +341,47 @@ void Threading::SetNameOfCurrentThread(const char* name)
 	if (!name)
 		return;
 
-	if (std::strcmp(name, "CPU Thread") == 0 || std::strcmp(name, "MTVU") == 0 ||
-		std::strcmp(name, "GS") == 0 || std::strncmp(name, "GS-SW-", 6) == 0)
+	void* const self = (void*)pthread_self();
+	if (std::strcmp(name, "CPU Thread") == 0)
 	{
-		HorizonCores::SetDedicatedEmuThread((void*)pthread_self(), true);
-		if (std::strcmp(name, "GS") == 0)
-		{
-			// Ensure MTGS starts on Core 2 even before a VM boots (FullscreenUI menu)
-			// rather than sharing Core 3 with background I/O and audio threads.
-			const u64 allowed = HorizonCores::GetEffectiveAllowedCoreMask();
-			const u64 gs_mask = (allowed & 0x4ull) ? 0x4ull : allowed;
-			if (gs_mask != 0)
-				svcSetThreadCoreMask(CUR_THREAD_HANDLE, __builtin_ctzll(gs_mask), static_cast<u32>(gs_mask));
-		}
+		HorizonCores::SetThreadRole(self, HorizonCores::EmuThreadRole::CPU);
+		HorizonCores::SetDedicatedEmuThread(self, true);
+	}
+	else if (std::strcmp(name, "MTVU") == 0)
+	{
+		HorizonCores::SetThreadRole(self, HorizonCores::EmuThreadRole::MTVU);
+		// Match the main EE thread's cooperative priority (0x2C) rather than newlib's 0x3B.
+		// MTVU stays parked on Core 3 while idle until VMManager::SetEmuThreadAffinities() pins it to Core 1.
+		svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2C);
+	}
+	else if (std::strcmp(name, "GS") == 0)
+	{
+		HorizonCores::SetThreadRole(self, HorizonCores::EmuThreadRole::GS);
+		HorizonCores::SetDedicatedEmuThread(self, true);
+		svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2C);
+
+		// Ensure MTGS starts on Core 2 even before a VM boots (FullscreenUI menu)
+		// rather than sharing Core 3 with background I/O and audio threads.
+		const u64 allowed = HorizonCores::GetEffectiveAllowedCoreMask();
+		const u64 gs_mask = HorizonCores::ComputeUnpinnedRoleMask(
+			HorizonCores::EmuThreadRole::GS, allowed, HorizonCores::GetHelperCoreMask());
+		if (gs_mask != 0)
+			HorizonCores::SetDedicatedThreadCoreMask(CUR_THREAD_HANDLE, __builtin_ctzll(gs_mask), static_cast<u32>(gs_mask));
+	}
+	else if (std::strcmp(name, "ISO Decompress") == 0)
+	{
+		// Keep CDVD streaming on Core 3, prioritized above 0x3B background tasks
+		// and below HorizonAudioStream (0x2A) + input_thread (0x2B).
+		HorizonCores::SetThreadRole(self, HorizonCores::EmuThreadRole::Helper);
+		HorizonCores::SetDedicatedEmuThread(self, false);
+		svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
+	}
+	else
+	{
+		// All auxiliary threads (GS-SW-*, ImGuiFullscreen Texture Loader, GS Capture Encoding,
+		// Symbol Worker, etc.) remain strictly on Core 3 at background priority 0x3B.
+		HorizonCores::SetThreadRole(self, HorizonCores::EmuThreadRole::Helper);
+		HorizonCores::SetDedicatedEmuThread(self, false);
+		svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
 	}
 }

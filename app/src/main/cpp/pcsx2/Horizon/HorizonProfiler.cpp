@@ -39,6 +39,7 @@
 namespace HorizonProfiler
 {
 	std::atomic<u64> g_counters[static_cast<u32>(Counter::Count)] = {};
+	std::atomic<bool> g_active{false};
 	thread_local u32 ScopedCompile::s_depth = 0;
 } // namespace HorizonProfiler
 
@@ -58,8 +59,9 @@ namespace
 	};
 	constexpr const char* TARGET_NAMES[NUM_TARGETS] = {"EE", "VU1", "GS"};
 
-	// Higher than the emulation threads (EE 44) so samples are taken on time; it sleeps between them.
-	constexpr s32 PROFILER_THREAD_PRIORITY = 0x28;
+	// Runs on Core 3 below HorizonAudioStream (0x2A) and input_thread (0x2B) so diagnostic
+	// sampling/logging never preempts audio or controller polling when enabled.
+	constexpr s32 PROFILER_THREAD_PRIORITY = 0x30;
 	constexpr u32 MAX_STACK_FRAMES = 32;
 	constexpr u32 MAX_HITCHES_PER_WINDOW = 8;
 	constexpr u32 SELF_TOP = 25;
@@ -76,8 +78,8 @@ namespace
 
 	struct Settings
 	{
-		bool log = true;
-		bool sample = true;
+		bool log = false;
+		bool sample = false;
 		u32 log_interval_s = 5;
 		u32 report_interval_s = 30;
 		u32 sample_period_us = 4000;
@@ -1332,8 +1334,8 @@ namespace
 	void LoadSettings()
 	{
 		Settings s;
-		s.log = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", true);
-		s.sample = Host::GetBaseBoolSettingValue("Horizon", "Profiler", true);
+		s.log = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", false);
+		s.sample = Host::GetBaseBoolSettingValue("Horizon", "Profiler", false);
 		s.log_interval_s = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "PerformanceLogInterval", 5), 1, 600));
 		s.report_interval_s = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "ProfilerReportInterval", 30), 5, 3600));
 		s.sample_period_us = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "ProfilerPeriodUs", 4000), 1000, 100000));
@@ -1342,6 +1344,7 @@ namespace
 
 	void StopThread()
 	{
+		g_active.store(false, std::memory_order_release);
 		s_running.store(false, std::memory_order_release);
 		if (s_thread.joinable())
 		{
@@ -1360,7 +1363,7 @@ u64 HorizonProfiler::GetTimeNs()
 
 bool HorizonProfiler::WantsGPUTiming()
 {
-	const bool wanted = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", true);
+	const bool wanted = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", false);
 	s_gpu_timing_requested.store(wanted, std::memory_order_relaxed);
 	return wanted;
 }
@@ -1374,15 +1377,16 @@ void HorizonProfiler::OnVMStarted()
 {
 	StopThread();
 
-	LoadSettings();
-	if (!s_settings.log && !s_settings.sample)
-		return;
-
-	// Host::OnVMStarted() runs on the CPU thread, which is the EE thread.
+	// Always record thread handles so WriteCrashReport() can name EE / VU1 / GS in logs/crash.txt
+	// even when diagnostic profiling is disabled.
 	s_target_handles[TARGET_EE].store(threadGetCurHandle(), std::memory_order_relaxed);
 	s_target_handles[TARGET_VU1].store(THREAD_VU1 ? Threading::GetHorizonKernelHandle(vu1Thread.GetThreadHandle()) : 0,
 		std::memory_order_relaxed);
 	s_target_handles[TARGET_GS].store(Threading::GetHorizonKernelHandle(MTGS::GetThreadHandle()), std::memory_order_relaxed);
+
+	LoadSettings();
+	if (!s_settings.log && !s_settings.sample)
+		return;
 
 	{
 		std::lock_guard lock(s_frame_mutex);
@@ -1391,6 +1395,7 @@ void HorizonProfiler::OnVMStarted()
 	}
 
 	s_stop.store(false, std::memory_order_release);
+	g_active.store(true, std::memory_order_release);
 	s_running.store(true, std::memory_order_release);
 	s_thread = std::thread(&ThreadMain);
 }

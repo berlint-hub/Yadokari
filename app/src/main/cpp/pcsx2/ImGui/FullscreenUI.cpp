@@ -5378,6 +5378,14 @@ void FullscreenUI::DrawAdvancedSettingsPage(bool show_advanced_settings)
 		bsi, FSUI_ICONSTR(ICON_FA_SCROLL, "File Logging"), FSUI_CSTR("Writes log messages to emulog.txt."), "Logging", "EnableFileLogging", true);
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_SCROLL, "Verbose Logging"), FSUI_CSTR("Writes dev log messages to log sinks."), "Logging", "EnableVerbose",
 		false, !IsDevBuild);
+#ifdef __SWITCH__
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_STOPWATCH, "Performance Summary Log"),
+		FSUI_CSTR("Periodically writes frame/thread/JIT diagnostics to logs/emulog.txt. Keep off during normal play to avoid overhead."),
+		"Horizon", "PerformanceLog", false);
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_STOPWATCH, "Sampling CPU Profiler"),
+		FSUI_CSTR("Samples EE, VU1, and GS call stacks to logs/profile.txt for debugging. Pauses emulation threads briefly each sample; keep off during normal play."),
+		"Horizon", "Profiler", false);
+#endif
 
 	if (show_advanced_settings)
 	{

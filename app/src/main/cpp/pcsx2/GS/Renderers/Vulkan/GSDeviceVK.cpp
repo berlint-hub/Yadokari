@@ -24,6 +24,7 @@
 
 #ifdef __SWITCH__
 #include "common/Horizon/Horizon.h"
+#include "common/Horizon/HorizonCores.h"
 #include "common/FileSystem.h"
 #include "Horizon/HorizonProfiler.h"
 #include "PerformanceMetrics.h"
@@ -6593,7 +6594,10 @@ void GSDeviceVK::OpenPipelineHistory(const std::string& game_id)
 void GSDeviceVK::ClosePipelineHistory()
 {
 	if (m_pipeline_history)
+	{
+		HorizonCores::FlushBackgroundTasks();
 		std::fclose(m_pipeline_history);
+	}
 	m_pipeline_history = nullptr;
 	m_pipeline_history_game.clear();
 	m_pipeline_history_count = 0;
@@ -6607,9 +6611,13 @@ void GSDeviceVK::RecordPipeline(const PipelineSelector& p)
 	if (!m_pipeline_history || m_pipeline_history_count >= PIPELINE_HISTORY_MAX)
 		return;
 
-	// Flushed per record so the history survives the app being closed or crashing mid-game.
-	if (std::fwrite(&p, sizeof(p), 1, m_pipeline_history) == 1 && std::fflush(m_pipeline_history) == 0)
-		m_pipeline_history_count++;
+	m_pipeline_history_count++;
+	std::FILE* const fp = m_pipeline_history;
+	// Offloaded to Core 3 so Core 2 (GS) never blocks on FAT32 fwrite+fflush mid-frame.
+	HorizonCores::PostBackgroundTask([fp, p]() {
+		if (std::fwrite(&p, sizeof(p), 1, fp) == 1)
+			std::fflush(fp);
+	});
 }
 
 void GSDeviceVK::PrewarmPipelines()

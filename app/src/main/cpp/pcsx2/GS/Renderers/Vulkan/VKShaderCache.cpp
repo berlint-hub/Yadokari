@@ -17,6 +17,10 @@
 #include "common/MD5Digest.h"
 #include "common/Path.h"
 
+#ifdef __SWITCH__
+#include "common/Horizon/HorizonCores.h"
+#endif
+
 // glslang includes
 #include "SPIRV/GlslangToSpv.h"
 #include "StandAlone/ResourceLimits.h"
@@ -319,6 +323,13 @@ bool VKShaderCache::CreateNewShaderCache(const std::string& index_filename, cons
 		return false;
 	}
 
+#ifdef __SWITCH__
+	std::fflush(m_index_file);
+	m_blob_ram.clear();
+	m_blob_next_offset = 0;
+	m_async_blob_io = true;
+#endif
+
 	return true;
 }
 
@@ -394,12 +405,42 @@ bool VKShaderCache::ReadExistingShaderCache(const std::string& index_filename, c
 	// ensure we don't write before seeking
 	std::fseek(m_index_file, 0, SEEK_END);
 
+#ifdef __SWITCH__
+	constexpr u32 MAX_BLOB_RAM_BYTES = 32u * 1024u * 1024u;
+	m_blob_ram.clear();
+	m_blob_next_offset = blob_file_size;
+	m_async_blob_io = false;
+	if (blob_file_size <= MAX_BLOB_RAM_BYTES)
+	{
+		m_blob_ram.resize(blob_file_size);
+		if (blob_file_size == 0 ||
+			(std::fseek(m_blob_file, 0, SEEK_SET) == 0 &&
+				std::fread(m_blob_ram.data(), 1, blob_file_size, m_blob_file) == blob_file_size))
+		{
+			std::fseek(m_blob_file, 0, SEEK_END);
+			m_async_blob_io = true;
+		}
+		else
+		{
+			m_blob_ram.clear();
+			std::fseek(m_blob_file, 0, SEEK_END);
+		}
+	}
+#endif
+
 	Console.WriteLn("Read %zu entries from '%s'", m_index.size(), index_filename.c_str());
 	return true;
 }
 
 void VKShaderCache::CloseShaderCache()
 {
+#ifdef __SWITCH__
+	HorizonCores::FlushBackgroundTasks();
+	m_blob_ram.clear();
+	m_blob_ram.shrink_to_fit();
+	m_blob_next_offset = 0;
+	m_async_blob_io = false;
+#endif
 	if (m_index_file)
 	{
 		std::fclose(m_index_file);
@@ -565,6 +606,15 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::GetShaderSPV(u32 ty
 
 	std::optional<SPIRVCodeVector> spv = SPIRVCodeVector(iter->second.blob_size);
 
+#ifdef __SWITCH__
+	const size_t byte_len = static_cast<size_t>(iter->second.blob_size) * sizeof(SPIRVCodeType);
+	if (m_async_blob_io && (static_cast<size_t>(iter->second.file_offset) + byte_len) <= m_blob_ram.size())
+	{
+		std::memcpy(spv->data(), m_blob_ram.data() + iter->second.file_offset, byte_len);
+		return spv;
+	}
+#endif
+
 	if (std::fseek(m_blob_file, iter->second.file_offset, SEEK_SET) != 0 ||
 		std::fread(spv->data(), sizeof(SPIRVCodeType), iter->second.blob_size, m_blob_file) != iter->second.blob_size)
 	{
@@ -616,6 +666,49 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileAndAddShader
 	std::optional<SPIRVCodeVector> spv = CompileShaderToSPV(key.shader_type, shader_code, GSConfig.UseDebugDevice);
 	if (!spv.has_value())
 		return {};
+
+#ifdef __SWITCH__
+	if (m_async_blob_io && m_blob_file && m_index_file)
+	{
+		constexpr u64 MAX_BLOB_RAM_BYTES = 32ull * 1024ull * 1024ull;
+		const u64 byte_len = static_cast<u64>(spv->size()) * sizeof(SPIRVCodeType);
+		if (static_cast<u64>(m_blob_next_offset) + byte_len <= MAX_BLOB_RAM_BYTES)
+		{
+			CacheIndexData data;
+			data.file_offset = m_blob_next_offset;
+			data.blob_size = static_cast<u32>(spv->size());
+			m_blob_next_offset += static_cast<u32>(byte_len);
+
+			const u8* const raw = reinterpret_cast<const u8*>(spv->data());
+			m_blob_ram.insert(m_blob_ram.end(), raw, raw + byte_len);
+
+			CacheIndexEntry entry = {};
+			entry.source_hash_low = key.source_hash_low;
+			entry.source_hash_high = key.source_hash_high;
+			entry.source_length = key.source_length;
+			entry.shader_type = static_cast<u32>(key.shader_type);
+			entry.blob_size = data.blob_size;
+			entry.file_offset = data.file_offset;
+
+			m_index.emplace(key, data);
+
+			std::FILE* const blob_fp = m_blob_file;
+			std::FILE* const index_fp = m_index_file;
+			SPIRVCodeVector spv_copy = *spv;
+			HorizonCores::PostBackgroundTask([blob_fp, index_fp, entry, spv_copy = std::move(spv_copy)]() {
+				if (std::fwrite(spv_copy.data(), sizeof(SPIRVCodeType), entry.blob_size, blob_fp) == entry.blob_size &&
+					std::fflush(blob_fp) == 0 && std::fwrite(&entry, sizeof(entry), 1, index_fp) == 1)
+				{
+					std::fflush(index_fp);
+				}
+			});
+			return spv;
+		}
+		// Exceeded RAM cap: flush pending Core 3 writes before falling back to synchronous I/O.
+		HorizonCores::FlushBackgroundTasks();
+		m_async_blob_io = false;
+	}
+#endif
 
 	if (!m_blob_file || std::fseek(m_blob_file, 0, SEEK_END) != 0)
 		return spv;

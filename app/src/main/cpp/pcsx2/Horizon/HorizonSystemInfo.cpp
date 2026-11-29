@@ -5,6 +5,7 @@
 
 #include "common/Horizon/Horizon.h" // libnx, with its u128/s128 renamed
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 
@@ -20,8 +21,9 @@ namespace HorizonSystemInfo
 		bool s_clock_ok = false;
 		bool s_clock_use_pcv = false; // pcv before 8.0.0, clkrst after
 		ClkrstSession s_clock_session = {};
-		u64 s_clock_last_tick = 0;
-		u32 s_clock_last_mhz = 0;
+		std::atomic<u64> s_clock_last_tick{0};
+		std::atomic<u32> s_cached_clock_mhz{0};
+		std::atomic<bool> s_clock_polled_once{false};
 
 		void BuildName()
 		{
@@ -82,23 +84,40 @@ namespace HorizonSystemInfo
 		return s_name;
 	}
 
-	u32 GetCPUClockMHz()
+	void PollCPUClockOnHelperThread()
 	{
-		std::lock_guard lock(s_clock_mutex);
 		const u64 now = armGetSystemTick();
-		if (s_clock_last_tick != 0 && armTicksToNs(now - s_clock_last_tick) < 250000000ull)
-			return s_clock_last_mhz;
-		s_clock_last_tick = now;
+		const u64 prev_tick = s_clock_last_tick.load(std::memory_order_relaxed);
+		if (prev_tick != 0 && armTicksToNs(now - prev_tick) < 250000000ull)
+			return;
+
+		std::lock_guard lock(s_clock_mutex);
+		const u64 locked_prev = s_clock_last_tick.load(std::memory_order_relaxed);
+		if (locked_prev != 0 && armTicksToNs(now - locked_prev) < 250000000ull)
+			return;
+		s_clock_last_tick.store(now, std::memory_order_relaxed);
 
 		if (!s_clock_opened)
 			OpenClock();
 		if (!s_clock_ok)
-			return (s_clock_last_mhz = 0);
+		{
+			s_cached_clock_mhz.store(0, std::memory_order_relaxed);
+			s_clock_polled_once.store(true, std::memory_order_release);
+			return;
+		}
 
 		u32 hz = 0;
 		const Result rc = s_clock_use_pcv ? pcvGetClockRate(PcvModule_CpuBus, &hz) : clkrstGetClockRate(&s_clock_session, &hz);
-		s_clock_last_mhz = R_SUCCEEDED(rc) ? (hz + 500000) / 1000000 : 0;
-		return s_clock_last_mhz;
+		const u32 mhz = R_SUCCEEDED(rc) ? (hz + 500000) / 1000000 : 0;
+		s_cached_clock_mhz.store(mhz, std::memory_order_relaxed);
+		s_clock_polled_once.store(true, std::memory_order_release);
+	}
+
+	u32 GetCPUClockMHz()
+	{
+		if (!s_clock_polled_once.load(std::memory_order_acquire)) [[unlikely]]
+			PollCPUClockOnHelperThread();
+		return s_cached_clock_mhz.load(std::memory_order_relaxed);
 	}
 
 	void Shutdown()
@@ -117,7 +136,8 @@ namespace HorizonSystemInfo
 			}
 		}
 		s_clock_ok = false;
-		s_clock_last_mhz = 0;
+		s_cached_clock_mhz.store(0, std::memory_order_relaxed);
+		s_clock_polled_once.store(true, std::memory_order_release);
 		// Leave s_clock_opened set: nothing reopens the service after this.
 	}
 } // namespace HorizonSystemInfo

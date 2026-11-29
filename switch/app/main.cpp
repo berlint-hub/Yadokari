@@ -561,6 +561,10 @@ int main(int argc, char** argv)
 
 	std::atomic_bool stop_loop{false};
 	std::thread input_thread([&]() {
+		// Run on Core 3 right below HorizonAudioStream (0x2A) and above CDVD (0x30) / background I/O (0x3B)
+		// so controller polling and hotkeys never experience scheduling jitter.
+		svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
+
 		std::array<u64, NUM_LOCAL_PLAYERS> held{};
 		// Buttons in these masks are ignored until they are released.
 		// game_block: the menu combo, and buttons that were held while a menu was open.
@@ -575,6 +579,8 @@ int main(int argc, char** argv)
 		HorizonHotkeys::Chords hotkeys(input_config.hotkeys);
 		while (!stop_loop.load(std::memory_order_relaxed))
 		{
+			HorizonSystemInfo::PollCPUClockOnHelperThread();
+
 			const bool resync = s_input_resync.exchange(false, std::memory_order_acq_rel);
 			for (u32 player = 0; player < NUM_LOCAL_PLAYERS; player++)
 			{
@@ -686,6 +692,7 @@ int main(int argc, char** argv)
 	HorizonUsbStorage::Shutdown();
 
 	MTGS::WaitForClose();
+	HorizonCores::ShutdownBackgroundWorker();
 	VMManager::Internal::CPUThreadShutdown();
 	INFO_LOG("================ Exiting ================");
 

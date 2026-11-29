@@ -4,14 +4,31 @@
 #pragma once
 
 #include <cstdint>
+#ifdef __SWITCH__
+#include <functional>
+#endif
 
 namespace HorizonCores
 {
+	enum class EmuThreadRole : std::uint8_t
+	{
+		Helper = 0,
+		CPU,
+		MTVU,
+		GS,
+	};
+
 	struct CoreMaskPlan
 	{
 		std::uint64_t effective_allowed_mask;
 		std::uint32_t helper_mask;
 		int helper_preferred_core;
+	};
+
+	struct CoreMaskClampResult
+	{
+		int preferred_core;
+		std::uint32_t affinity_mask;
 	};
 
 	// Pure helper (exposed for host unit tests as well):
@@ -59,6 +76,63 @@ namespace HorizonCores
 		return {allowed_mask, 0u, (count == 1) ? cores[0] : -1};
 	}
 
+	// Overrides the initial cpuid passed to libnx threadCreate() for any newly created thread
+	// so auxiliary/pthread/libusbhsfs/Mesa threads are born directly on the helper core (Core 3
+	// in 4-core mode, Core 2 in 3-core mode) and never wake up on Core 0 (EE).
+	constexpr int ClampHelperCreateCpuId(int requested_cpuid, const CoreMaskPlan& plan)
+	{
+		if (plan.helper_preferred_core >= 0 && plan.helper_mask != 0)
+			return plan.helper_preferred_core;
+		return requested_cpuid;
+	}
+
+	// Clamps external svcSetThreadCoreMask() calls (e.g. libnx newlib.c, libusbhsfs, Mesa/NVK)
+	// so non-dedicated threads cannot widen their affinity onto dedicated EE/MTVU/MTGS cores.
+	constexpr CoreMaskClampResult ClampThreadCoreMask(
+		bool is_dedicated_emu, int requested_preferred_core, std::uint32_t requested_mask, const CoreMaskPlan& plan)
+	{
+		if (!is_dedicated_emu && plan.helper_preferred_core >= 0 && plan.helper_mask != 0)
+			return {plan.helper_preferred_core, plan.helper_mask};
+		return {requested_preferred_core, requested_mask};
+	}
+
+	// Computes target core mask when SetAffinity(0) (unpin) is called on Switch:
+	// - CPU stays pinned to the first allowed core (Core 0).
+	// - GS stays pinned to Core 2 (when available) so FullscreenUI never shares Core 0 or Core 3.
+	// - MTVU (idle when vuThread is disabled or VM is shut down) and all Helper threads go to
+	//   the helper core (Core 3 in 4-core mode, Core 2 in 3-core mode).
+	constexpr std::uint64_t ComputeUnpinnedRoleMask(
+		EmuThreadRole role, std::uint64_t effective_allowed_mask, std::uint32_t helper_mask)
+	{
+		if (effective_allowed_mask == 0)
+			return 0;
+
+		if (role == EmuThreadRole::CPU)
+		{
+			for (int c = 0; c < 4; ++c)
+			{
+				if (effective_allowed_mask & (1ull << c))
+					return (1ull << c);
+			}
+		}
+
+		if (role == EmuThreadRole::GS)
+		{
+			if (effective_allowed_mask & 0x4ull)
+				return 0x4ull;
+			for (int c = 3; c >= 0; --c)
+			{
+				if (effective_allowed_mask & (1ull << c))
+					return (1ull << c);
+			}
+		}
+
+		if (helper_mask != 0)
+			return helper_mask;
+
+		return effective_allowed_mask;
+	}
+
 #ifdef __SWITCH__
 	// Call first thing in main(), before any thread is created.
 	void Initialize();
@@ -88,11 +162,28 @@ namespace HorizonCores
 	// (without disturbing dedicated EE/VU1/GS threads). Returns true if effective masks changed.
 	bool SetFourCoreModeEnabled(bool enabled);
 
+	// Records/queries the logical role of a pthread (CPU, MTVU, GS, or Helper).
+	void SetThreadRole(void* native_pthread, EmuThreadRole role);
+	EmuThreadRole GetThreadRole(void* native_pthread);
+
 	// Marks/unmarks a pthread as a dedicated emulation thread (EE/VU1/GS) so live helper
 	// re-pinning and auxiliary CPU usage accounting exclude it.
 	void SetDedicatedEmuThread(void* native_pthread, bool dedicated);
 
+	// Applies a core mask directly via the real kernel SVC without helper-thread clamping.
+	std::uint32_t SetDedicatedThreadCoreMask(std::uint32_t kernel_handle, int preferred_core, std::uint32_t affinity_mask);
+
 	// Cumulative CPU time in microseconds across all non-emu helper & audio threads.
 	std::uint64_t GetHelperThreadsCPUTimeUs();
+
+	// Enqueues an asynchronous background I/O or housekeeping task onto the Core 3 worker thread
+	// so dedicated EE (Core 0) and GS (Core 2) threads never stall on SD card flushes.
+	void PostBackgroundTask(std::function<void()> task);
+
+	// Waits until all previously posted background tasks have finished executing.
+	void FlushBackgroundTasks();
+
+	// Flushes and stops the Core 3 background worker thread on application exit.
+	void ShutdownBackgroundWorker();
 #endif
 } // namespace HorizonCores
