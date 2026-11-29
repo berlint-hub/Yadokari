@@ -60,6 +60,8 @@ namespace PerformanceMetrics
 	float GetVUThreadAverageTime();
 	float GetCaptureThreadUsage();
 	float GetCaptureThreadAverageTime();
+	float GetAuxThreadUsage();
+	float GetAuxThreadAverageTime();
 
 	u32 GetGSSWThreadCount();
 	double GetGSSWThreadUsage(u32 index);

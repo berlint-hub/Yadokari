@@ -76,19 +76,19 @@ public:
 
 	void SetOutputVolume(u32 volume);
 
-	void WriteChunk(const SampleType* chunk);
+	virtual void WriteChunk(const SampleType* chunk);
 
 	void BeginWrite(SampleType** buffer_ptr, u32* num_frames);
 	void WriteFrame(const SampleType* frame);
 	void EndWrite(u32 num_frames);
-	void EmptyBuffer();
+	virtual void EmptyBuffer();
 
 	/// Nominal rate is used for both resampling and timestretching, input samples are assumed to be this amount faster
 	/// than the sample rate.
 	void SetNominalRate(float tempo);
 	void UpdateTargetTempo(float tempo);
 
-	void SetStretchEnabled(bool enabled);
+	virtual void SetStretchEnabled(bool enabled);
 
 	static std::vector<std::pair<std::string, std::string>> GetDriverNames(AudioBackend backend);
 	static std::vector<DeviceInfo> GetOutputDevices(AudioBackend backend, const char* driver);

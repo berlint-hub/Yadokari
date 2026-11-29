@@ -90,7 +90,7 @@ namespace Log
 	// returns the log file, this is really dangerous to use if it changes...
 	std::FILE* GetFileLogHandle();
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
 	// For the crash handler: appends text and flushes the log file, unless another thread holds the log lock.
 	bool TryFlushFileForCrash(const char* text);
 #endif
@@ -213,19 +213,25 @@ extern ConsoleLogWriter<LOGLEVEL_DEV> DevCon;
 #define LOG_THROTTLED_IMPL(level, color, ...) \
 	do \
 	{ \
-		static Log::ThrottleState s_log_throttle_state; \
-		u32 s_log_throttle_suppressed = 0; \
-		if (Log::ThrottleAdmit(s_log_throttle_state, s_log_throttle_suppressed)) \
+		if ((level) <= Log::GetMaxLevel()) \
 		{ \
-			Log::Write(level, color, __VA_ARGS__); \
-			if (s_log_throttle_suppressed > 0) \
-				Log::Write(level, color, "  (suppressed {} preceding entries from this site)", \
-					s_log_throttle_suppressed); \
+			static Log::ThrottleState s_log_throttle_state; \
+			u32 s_log_throttle_suppressed = 0; \
+			if (Log::ThrottleAdmit(s_log_throttle_state, s_log_throttle_suppressed)) \
+			{ \
+				Log::Write(level, color, __VA_ARGS__); \
+				if (s_log_throttle_suppressed > 0) \
+					Log::Write(level, color, "  (suppressed {} preceding entries from this site)", \
+						s_log_throttle_suppressed); \
+			} \
 		} \
 	} while (0)
 
 #define ERROR_LOG_THROTTLED(...) LOG_THROTTLED_IMPL(LOGLEVEL_ERROR, Color_StrongRed, __VA_ARGS__)
 #define WARNING_LOG_THROTTLED(...) LOG_THROTTLED_IMPL(LOGLEVEL_WARNING, Color_StrongOrange, __VA_ARGS__)
+#define INFO_LOG_THROTTLED(...) LOG_THROTTLED_IMPL(LOGLEVEL_INFO, Color_White, __VA_ARGS__)
+#define DEV_LOG_THROTTLED(...) LOG_THROTTLED_IMPL(LOGLEVEL_DEV, Color_StrongGray, __VA_ARGS__)
+#define DEV_WARNING_LOG_THROTTLED(...) LOG_THROTTLED_IMPL(LOGLEVEL_DEV, Color_StrongOrange, __VA_ARGS__)
 
 #ifdef _DEBUG
 extern ConsoleLogWriter<LOGLEVEL_DEBUG> DbgConWriter;

@@ -13,6 +13,8 @@
 #include "INISettingsInterface.h"
 #include "ImGui/FullscreenUI.h"
 #ifdef __SWITCH__
+#include "common/Horizon/HorizonCores.h"
+#include "Horizon/HorizonUpdater.h"
 #include "ImGui/HorizonCheatDownload.h"
 #include "Input/HorizonInputSettings.h"
 #endif
@@ -186,6 +188,7 @@ namespace FullscreenUI
 		GameList,
 		GameListSettings,
 		Settings,
+		Downloads,
 		PauseMenu,
 		Achievements,
 		Leaderboards,
@@ -235,6 +238,9 @@ namespace FullscreenUI
 	static void OpenPauseSubMenu(PauseSubMenu submenu);
 	static void DrawLandingTemplate(ImVec2* menu_pos, ImVec2* menu_size);
 	static void DrawLandingWindow();
+#ifdef __SWITCH__
+	static void DrawDownloadsWindow();
+#endif
 	static void DrawStartGameWindow();
 	static void DrawExitWindow();
 	static void DrawPauseMenu(MainWindowType type);
@@ -330,7 +336,7 @@ namespace FullscreenUI
 	static void DrawAchievementsSettingsPage(std::unique_lock<std::mutex>& settings_lock);
 	static void DrawControllerSettingsPage();
 	static void DrawHotkeySettingsPage();
-	static void DrawAdvancedSettingsPage();
+	static void DrawAdvancedSettingsPage(bool show_advanced_settings);
 	static void DrawPatchesOrCheatsSettingsPage(bool cheats);
 	static void DrawGameFixesSettingsPage();
 
@@ -1041,6 +1047,11 @@ void FullscreenUI::Render()
 		case MainWindowType::Settings:
 			DrawSettingsWindow();
 			break;
+#ifdef __SWITCH__
+		case MainWindowType::Downloads:
+			DrawDownloadsWindow();
+			break;
+#endif
 		case MainWindowType::PauseMenu:
 			DrawPauseMenu(s_current_main_window);
 			break;
@@ -1488,7 +1499,7 @@ void FullscreenUI::DrawLandingWindow()
 	ImGui::PushStyleColor(ImGuiCol_Text, UIBackgroundTextColor);
 
 #ifdef __SWITCH__
-	static constexpr u32 landing_item_count = 5; // + Update
+	static constexpr u32 landing_item_count = 5; // + Downloads
 #else
 	static constexpr u32 landing_item_count = 4;
 #endif
@@ -1517,10 +1528,11 @@ void FullscreenUI::DrawLandingWindow()
 		}
 
 #ifdef __SWITCH__
-		if (HorizontalMenuItem(GetCachedSvgTexture("fullscreenui/update.svg", LayoutScale(150.0f, 150.0f), SvgScaling::Fit), FSUI_CSTR("Update"),
-				FSUI_CSTR("Download and install the newest build of this app.")))
+		if (HorizontalMenuItem(GetCachedSvgTexture("fullscreenui/update.svg", LayoutScale(150.0f, 150.0f), SvgScaling::Fit), FSUI_CSTR("Downloads"),
+				FSUI_CSTR("Download updates and other available content.")))
 		{
-			Host::OnUpdateCheckRequested();
+			s_current_main_window = MainWindowType::Downloads;
+			QueueResetFocus(FocusResetType::WindowChanged);
 		}
 #endif
 
@@ -1571,6 +1583,56 @@ void FullscreenUI::DrawLandingWindow()
 		});
 	}
 }
+
+#ifdef __SWITCH__
+void FullscreenUI::DrawDownloadsWindow()
+{
+	ImVec2 menu_pos, menu_size;
+	DrawLandingTemplate(&menu_pos, &menu_size);
+
+	ImGui::PushStyleColor(ImGuiCol_Text, UIBackgroundTextColor);
+
+	if (BeginHorizontalMenu("downloads_window", menu_pos, menu_size, 2))
+	{
+		ResetFocusHere();
+
+		if (HorizontalMenuItem(GetCachedSvgTexture("fullscreenui/update.svg", LayoutScale(150.0f, 150.0f), SvgScaling::Fit),
+				FSUI_CSTR("Download Update"), FSUI_CSTR("Check and install a build from the channel selected in Interface Settings.")))
+		{
+			Host::OnUpdateCheckRequested();
+		}
+
+		if (HorizontalMenuItem(GetCachedSvgTexture("fullscreenui/back-icon.svg", LayoutScale(150.0f, 150.0f), SvgScaling::Fit),
+				FSUI_CSTR("Back"), FSUI_CSTR("Return to the previous menu.")) ||
+			(!AreAnyDialogsOpen() && WantsToCloseMenu()))
+		{
+			s_current_main_window = MainWindowType::Landing;
+			QueueResetFocus(FocusResetType::WindowChanged);
+		}
+	}
+	EndHorizontalMenu();
+
+	ImGui::PopStyleColor();
+
+	if (IsGamepadInputSource())
+	{
+		const bool circleOK = ImGui::GetIO().ConfigNavSwapGamepadButtons;
+		SetFullscreenFooterText(std::array{
+			std::make_pair(ICON_PF_DPAD_LEFT_RIGHT, FSUI_VSTR("Navigate")),
+			std::make_pair(circleOK ? ICON_PF_BUTTON_CIRCLE : ICON_PF_BUTTON_CROSS, FSUI_VSTR("Select")),
+			std::make_pair(circleOK ? ICON_PF_BUTTON_CROSS : ICON_PF_BUTTON_CIRCLE, FSUI_VSTR("Back")),
+		});
+	}
+	else
+	{
+		SetFullscreenFooterText(std::array{
+			std::make_pair(ICON_PF_ARROW_LEFT ICON_PF_ARROW_RIGHT, FSUI_VSTR("Navigate")),
+			std::make_pair(ICON_PF_ENTER, FSUI_VSTR("Select")),
+			std::make_pair(ICON_PF_ESC, FSUI_VSTR("Back")),
+		});
+	}
+}
+#endif // __SWITCH__
 
 void FullscreenUI::DrawStartGameWindow()
 {
@@ -3131,6 +3193,7 @@ void FullscreenUI::DrawSettingsWindow()
 			ICON_PF_PICTURE,
 			ICON_PF_SOUND,
 			ICON_PF_MEMORY_CARD,
+			ICON_FA_BIOHAZARD,
 			ICON_FA_EXCLAMATION_TRIANGLE,
 		};
 		static constexpr SettingsPage global_pages[] = {
@@ -3154,6 +3217,7 @@ void FullscreenUI::DrawSettingsWindow()
 			SettingsPage::Graphics,
 			SettingsPage::Audio,
 			SettingsPage::MemoryCard,
+			SettingsPage::Advanced,
 			SettingsPage::GameFixes,
 		};
 		static constexpr const char* titles[] = {
@@ -3178,14 +3242,20 @@ void FullscreenUI::DrawSettingsWindow()
 		const char* const* icons = game_settings ? per_game_icons : global_icons;
 		const SettingsPage* pages = game_settings ? per_game_pages : global_pages;
 		u32 index = 0;
+		bool current_page_found = false;
 		for (u32 i = 0; i < count; i++)
 		{
 			if (pages[i] == s_settings_page)
 			{
 				index = i;
+				current_page_found = true;
 				break;
 			}
 		}
+		// The visible page set changes when Show Advanced Settings changes. Never keep a stale
+		// page selected after it disappears from the per-game navigation list.
+		if (!current_page_found)
+			s_settings_page = pages[index];
 
 		BeginNavBar();
 
@@ -3315,7 +3385,8 @@ void FullscreenUI::DrawSettingsWindow()
 				break;
 
 			case SettingsPage::Advanced:
-				DrawAdvancedSettingsPage();
+				// The settings lock is held here; pass the value computed before locking to avoid re-locking it.
+				DrawAdvancedSettingsPage(show_advanced_settings);
 				break;
 
 			case SettingsPage::GameFixes:
@@ -3607,6 +3678,28 @@ void FullscreenUI::DrawInterfaceSettingsPage()
 		});
 	}
 
+#ifdef __SWITCH__
+	{
+		const char* const default_channel = HorizonUpdater::GetDefaultChannel();
+		const bool has_branch_channel =
+			default_channel && default_channel[0] != '\0' && std::strcmp(default_channel, "nightly") != 0;
+		static constexpr const char* s_update_channel_names[] = {
+			FSUI_NSTR("Nightly (default branch)"),
+			FSUI_NSTR("This Arena branch"),
+		};
+		static const char* const s_update_channel_values[] = {
+			"nightly",
+			(default_channel && default_channel[0] != '\0') ? default_channel : "nightly",
+		};
+		const size_t update_channel_count = has_branch_channel ? std::size(s_update_channel_names) : 1u;
+		MenuHeading(FSUI_CSTR("Updates"));
+		DrawStringListSetting(bsi, FSUI_CSTR("Update Channel"),
+			FSUI_CSTR("Selects which build the Downloads menu checks. Nightly follows the default branch; the Arena channel follows this development branch."),
+			"Horizon", "UpdateChannel", has_branch_channel ? default_channel : "nightly", s_update_channel_names,
+			s_update_channel_values, update_channel_count, true);
+	}
+#endif
+
 	MenuHeading(FSUI_CSTR("Integration"));
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_USER_CIRCLE, "Enable Discord Presence"),
 		FSUI_CSTR("Shows the game you are currently playing as part of your profile on Discord."), "EmuCore", "EnableDiscordPresence", false);
@@ -3795,6 +3888,12 @@ void FullscreenUI::DrawEmulationSettingsPage()
 		FSUI_NSTR("Moderate Underclock"),
 		FSUI_NSTR("Maximum Underclock"),
 	};
+	static constexpr const char* vu1_cycle_skip_settings[] = {
+		FSUI_NSTR("Off (Default)"),
+		FSUI_NSTR("Drop every 2nd VU1 dispatch"),
+		FSUI_NSTR("Drop every 4th VU1 dispatch"),
+		FSUI_NSTR("Drop every 8th VU1 dispatch"),
+	};
 	static constexpr const char* queue_entries[] = {
 		FSUI_NSTR("0 Frames (Hard Sync)"),
 		FSUI_NSTR("1 Frame"),
@@ -3822,11 +3921,29 @@ void FullscreenUI::DrawEmulationSettingsPage()
 	DrawIntListSetting(bsi, FSUI_CSTR("EE Cycle Skipping"),
 		FSUI_CSTR("Makes the emulated Emotion Engine skip cycles. Helps a small subset of games like SOTC. Most of the time it's harmful to performance."), "EmuCore/Speedhacks", "EECycleSkip", 0,
 		ee_cycle_skip_settings, std::size(ee_cycle_skip_settings), true);
+	DrawIntListSetting(bsi, FSUI_CSTR("Experimental VU1 Cycle Skipping"),
+		FSUI_CSTR("Drops complete threaded VU1 dispatches and estimates their timing. This can remove geometry, state updates, or interrupts and may break games; use only for experiments."),
+		"EmuCore/Speedhacks", "VU1CycleSkip", 0, vu1_cycle_skip_settings, std::size(vu1_cycle_skip_settings), true);
+#ifdef __SWITCH__
+	static constexpr bool DEFAULT_SWITCH_PIN_AND_MTVU = true;
+#else
+	static constexpr bool DEFAULT_SWITCH_PIN_AND_MTVU = false;
+#endif
 	DrawToggleSetting(bsi, FSUI_CSTR("Enable MTVU (Multi-Threaded VU1)"),
-		FSUI_CSTR("Generally a speedup on CPUs with 4 or more cores. Safe for most games, but a few are incompatible and may hang."), "EmuCore/Speedhacks", "vuThread", false);
+		FSUI_CSTR("Generally a speedup on CPUs with 4 or more cores. Safe for most games, but a few are incompatible and may hang."), "EmuCore/Speedhacks", "vuThread", DEFAULT_SWITCH_PIN_AND_MTVU);
 	DrawToggleSetting(bsi, FSUI_CSTR("Thread Pinning"),
 		FSUI_CSTR("Pins emulation threads to CPU cores to potentially improve performance/frame time variance."), "EmuCore",
-		"EnableThreadPinning", false);
+		"EnableThreadPinning", DEFAULT_SWITCH_PIN_AND_MTVU);
+#ifdef __SWITCH__
+	{
+		const bool has_fourth_core = HorizonCores::HasFourthCoreAccess();
+		const char* summary = has_fourth_core ?
+			FSUI_CSTR("Uses all 4 Switch CPU cores and isolates Core 0 (EE/IOP), Core 1 (VU1), and Core 2 (GS) by moving audio processing and all secondary/background threads exclusively onto Core 3.") :
+			FSUI_CSTR("Launcher only granted 3 CPU cores (mask 0x7). Launch via Title Override (hold R on a game) or a 4-core forwarder to unlock Core 3 for audio and background threads.");
+		DrawToggleSetting(bsi, FSUI_CSTR("Use 4 CPU Cores (Core 3 Audio & Helpers)"),
+			summary, "Horizon", "UseFourCores", true, has_fourth_core);
+	}
+#endif
 	DrawToggleSetting(
 		bsi, FSUI_CSTR("Enable Cheats"), FSUI_CSTR("Enables loading cheats from pnach files."), "EmuCore", "EnableCheats", false);
 	DrawToggleSetting(bsi, FSUI_CSTR("Enable Host Filesystem"),
@@ -5221,7 +5338,7 @@ void FullscreenUI::DrawFoldersSettingsPage()
 	EndMenuButtons();
 }
 
-void FullscreenUI::DrawAdvancedSettingsPage()
+void FullscreenUI::DrawAdvancedSettingsPage(bool show_advanced_settings)
 {
 	static constexpr const char* ee_rounding_mode_settings[] = {
 		FSUI_NSTR("Nearest"),
@@ -5232,9 +5349,13 @@ void FullscreenUI::DrawAdvancedSettingsPage()
 
 	SettingsInterface* bsi = GetEditingSettingsInterface();
 
-	const bool show_advanced_settings = ShouldShowAdvancedSettings(bsi);
-
 	BeginMenuButtons();
+
+	if (IsEditingGameSettings(bsi) && !show_advanced_settings)
+	{
+		ImGui::TextWrapped("%s", FSUI_CSTR("Enable Show Advanced Settings in the app-wide Advanced Settings page to expose per-game VU clamping and recompiler options."));
+		ImGui::Spacing();
+	}
 
 	if (!IsEditingGameSettings(bsi))
 	{
@@ -5322,18 +5443,22 @@ void FullscreenUI::DrawAdvancedSettingsPage()
 			FSUI_CSTR("Determines how out-of-range floating point numbers are handled. Some games need specific settings."), 1);
 #ifdef __SWITCH__
 		{
-			static constexpr const char* vu1_clamp_override_options[] = {
+			static constexpr const char* vu_clamp_override_options[] = {
 				FSUI_NSTR("Use Game Database"),
 				FSUI_NSTR("None"),
 				FSUI_NSTR("Normal (Default)"),
 				FSUI_NSTR("Extra"),
 				FSUI_NSTR("Extra + Preserve Sign"),
 			};
+			DrawIntListSetting(bsi, FSUI_CSTR("VU0 Clamping Override"),
+				FSUI_CSTR("Replaces the game database's VU0 clamping mode. Lower clamping is faster but can break games."),
+				"EmuCore/CPU/Recompiler", "vu0ClampOverride", -1, vu_clamp_override_options,
+				std::size(vu_clamp_override_options), true, -1);
 			DrawIntListSetting(bsi, FSUI_CSTR("VU1 Clamping Override"),
 				FSUI_CSTR("Replaces the game database's VU1 clamping mode, which otherwise takes precedence over the setting above. "
 						  "Lower clamping is faster but can break graphics."),
-				"EmuCore/CPU/Recompiler", "vu1ClampOverride", -1, vu1_clamp_override_options,
-				std::size(vu1_clamp_override_options), true, -1);
+				"EmuCore/CPU/Recompiler", "vu1ClampOverride", -1, vu_clamp_override_options,
+				std::size(vu_clamp_override_options), true, -1);
 		}
 #endif
 		DrawToggleSetting(bsi, FSUI_CSTR("Enable VU0 Recompiler (Micro Mode)"),
@@ -7892,6 +8017,11 @@ TRANSLATE_NOOP("FullscreenUI", "VU0 Rounding Mode");
 TRANSLATE_NOOP("FullscreenUI", "VU0 Clamping Mode");
 TRANSLATE_NOOP("FullscreenUI", "VU1 Rounding Mode");
 TRANSLATE_NOOP("FullscreenUI", "VU1 Clamping Mode");
+TRANSLATE_NOOP("FullscreenUI", "VU0 Clamping Override");
+TRANSLATE_NOOP("FullscreenUI", "VU1 Clamping Override");
+TRANSLATE_NOOP("FullscreenUI", "Replaces the game database's VU0 clamping mode. Lower clamping is faster but can break games.");
+TRANSLATE_NOOP("FullscreenUI", "Replaces the game database's VU1 clamping mode, which otherwise takes precedence over the setting above. Lower clamping is faster but can break graphics.");
+TRANSLATE_NOOP("FullscreenUI", "Use Game Database");
 TRANSLATE_NOOP("FullscreenUI", "Enable VU0 Recompiler (Micro Mode)");
 TRANSLATE_NOOP("FullscreenUI", "New Vector Unit recompiler with much improved compatibility. Recommended.");
 TRANSLATE_NOOP("FullscreenUI", "Enable VU1 Recompiler");
@@ -8047,6 +8177,15 @@ TRANSLATE_NOOP("FullscreenUI", "Achievements Settings");
 TRANSLATE_NOOP("FullscreenUI", "Controller Settings");
 TRANSLATE_NOOP("FullscreenUI", "Hotkey Settings");
 TRANSLATE_NOOP("FullscreenUI", "Advanced Settings");
+TRANSLATE_NOOP("FullscreenUI", "Downloads");
+TRANSLATE_NOOP("FullscreenUI", "Download Update");
+TRANSLATE_NOOP("FullscreenUI", "Update Channel");
+TRANSLATE_NOOP("FullscreenUI", "Nightly (default branch)");
+TRANSLATE_NOOP("FullscreenUI", "This Arena branch");
+TRANSLATE_NOOP("FullscreenUI", "Download updates and other available content.");
+TRANSLATE_NOOP("FullscreenUI", "Selects which build the Downloads menu checks. Nightly follows the default branch; the Arena channel follows this development branch.");
+TRANSLATE_NOOP("FullscreenUI", "Check and install a build from the channel selected in Interface Settings.");
+TRANSLATE_NOOP("FullscreenUI", "Enable Show Advanced Settings in the app-wide Advanced Settings page to expose per-game VU clamping and recompiler options.");
 TRANSLATE_NOOP("FullscreenUI", "Patches");
 TRANSLATE_NOOP("FullscreenUI", "Cheats");
 TRANSLATE_NOOP("FullscreenUI", "Dark");

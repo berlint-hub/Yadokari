@@ -349,6 +349,14 @@ namespace
 			s_settings_interface->Save();
 		}
 
+		if (!s_settings_interface->GetOptionalBoolValue("Horizon", "UseFourCores", std::nullopt).has_value())
+		{
+			s_settings_interface->SetBoolValue("Horizon", "UseFourCores", true);
+			s_settings_interface->Save();
+		}
+
+		HorizonCores::SetFourCoreModeEnabled(s_settings_interface->GetBoolValue("Horizon", "UseFourCores", true));
+
 		VMManager::Internal::LoadStartupSettings();
 		EmuFolders::EnsureFoldersExist();
 	}
@@ -502,6 +510,7 @@ int main(int argc, char** argv)
 	{
 		ERROR_LOG("CPUThreadInitialize() failed. Aborting...");
 		VMManager::Internal::CPUThreadShutdown();
+		Log::SetFileOutputLevel(LOGLEVEL_NONE, {});
 		if (have_romfs)
 			romfsExit();
 		if (have_socket)
@@ -517,6 +526,7 @@ int main(int argc, char** argv)
 	{
 		ERROR_LOG("Failed to open GS; aborting.");
 		VMManager::Internal::CPUThreadShutdown();
+		Log::SetFileOutputLevel(LOGLEVEL_NONE, {});
 		if (have_romfs)
 			romfsExit();
 		if (have_socket)
@@ -694,6 +704,8 @@ int main(int argc, char** argv)
 
 	// After romfsExit(): until then the running .nro is held open for its romfs.
 	HorizonUpdater::FinishPendingInstall();
+
+	Log::SetFileOutputLevel(LOGLEVEL_NONE, {});
 
 	if (have_socket)
 	{

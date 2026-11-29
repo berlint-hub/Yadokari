@@ -29,6 +29,9 @@
 
 #include "common/BitUtils.h"
 #include "common/FileSystem.h"
+#ifdef __SWITCH__
+#include "common/Horizon/HorizonCores.h"
+#endif
 #include "common/Path.h"
 #include "common/StringUtil.h"
 #include "common/Timer.h"
@@ -260,6 +263,41 @@ __ri void ImGuiManager::DrawPerformanceOverlay(float& position_y, float scale, f
 
 		if (GSConfig.OsdShowCPU)
 		{
+#ifdef __SWITCH__
+			const bool pinned = EmuConfig.EnableThreadPinning;
+			text.clear();
+			if (EmuConfig.Speedhacks.EECycleRate != 0 || EmuConfig.Speedhacks.EECycleSkip != 0)
+			{
+				if (pinned)
+					text.append_format("EE[C0 {}/{}]: ", EmuConfig.Speedhacks.EECycleRate, EmuConfig.Speedhacks.EECycleSkip);
+				else
+					text.append_format("EE[{}/{}]: ", EmuConfig.Speedhacks.EECycleRate, EmuConfig.Speedhacks.EECycleSkip);
+			}
+			else
+				text = pinned ? "EE[C0]: " : "EE: ";
+			FormatProcessorStat(text, PerformanceMetrics::GetCPUThreadUsage(), PerformanceMetrics::GetCPUThreadAverageTime());
+			DRAW_LINE(fixed_font, text.c_str(), IM_COL32(255, 255, 255, 255));
+
+			if (THREAD_VU1)
+			{
+				text = pinned ? "VU[C1]: " : "VU: ";
+				FormatProcessorStat(text, PerformanceMetrics::GetVUThreadUsage(), PerformanceMetrics::GetVUThreadAverageTime());
+				DRAW_LINE(fixed_font, text.c_str(), IM_COL32(255, 255, 255, 255));
+			}
+
+			text = pinned ? (THREAD_VU1 ? "GS[C2]: " : "GS[C1]: ") : "GS: ";
+			FormatProcessorStat(text, PerformanceMetrics::GetGSThreadUsage(), PerformanceMetrics::GetGSThreadAverageTime());
+			DRAW_LINE(fixed_font, text.c_str(), IM_COL32(255, 255, 255, 255));
+
+			const int aux_core = HorizonCores::GetHelperCoreIndex();
+			text.clear();
+			if (aux_core >= 0)
+				text.append_format("AUX[C{}]: ", aux_core);
+			else
+				text = "AUX: ";
+			FormatProcessorStat(text, PerformanceMetrics::GetAuxThreadUsage(), PerformanceMetrics::GetAuxThreadAverageTime());
+			DRAW_LINE(fixed_font, text.c_str(), IM_COL32(255, 255, 255, 255));
+#else
 			text.clear();
 			if (EmuConfig.Speedhacks.EECycleRate != 0 || EmuConfig.Speedhacks.EECycleSkip != 0)
 				text.append_format("EE[{}/{}]: ", EmuConfig.Speedhacks.EECycleRate, EmuConfig.Speedhacks.EECycleSkip);
@@ -278,6 +316,7 @@ __ri void ImGuiManager::DrawPerformanceOverlay(float& position_y, float scale, f
 				FormatProcessorStat(text, PerformanceMetrics::GetVUThreadUsage(), PerformanceMetrics::GetVUThreadAverageTime());
 				DRAW_LINE(fixed_font, text.c_str(), IM_COL32(255, 255, 255, 255));
 			}
+#endif
 
 			const u32 gs_sw_threads = PerformanceMetrics::GetGSSWThreadCount();
 			for (u32 i = 0; i < gs_sw_threads; i++)

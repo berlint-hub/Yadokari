@@ -392,10 +392,20 @@ static void dyna_page_reset(u32 start, u32 sz);
 
 static const void* DispatcherEvent = nullptr;
 static const void* DispatcherReg = nullptr;
+static const void* DispatcherRegMiss = nullptr;
 static const void* JITCompile = nullptr;
 static const void* EnterRecompiledCode = nullptr;
 static const void* DispatchBlockDiscard = nullptr;
 static const void* DispatchPageReset = nullptr;
+
+static void ResetEeJumpCache()
+{
+	for (JitJumpCacheEntry& entry : g_cpuRegistersPack.eeJumpCache)
+	{
+		entry.guest_pc = ~0ULL;
+		entry.host_target = 0;
+	}
+}
 
 static void recEventTest()
 {
@@ -412,8 +422,6 @@ static void recEventTest()
 // dispatches to the recompiled block address.
 static const void* _DynGen_JITCompile()
 {
-	pxAssertMsg(DispatcherReg != NULL, "Please compile the DispatcherReg subroutine *before* JITComple.  Thanks.");
-
 //	u8* retval = xGetAlignedCallTarget();
     armAlignAsmPtr();
     u8* retval = armGetCurrentCodePointer();
@@ -445,31 +453,79 @@ static const void* _DynGen_JITCompile()
 	return retval;
 }
 
+// Cold populate-on-miss path for eeJumpCache.
+// Inputs:
+//   EAX / RAX (zero-extended 32-bit guest PC)
+//   RCX (&g_cpuRegistersPack.eeJumpCache[EeJumpCacheIndex(pc)])
+static const void* _DynGen_DispatcherRegMiss()
+{
+	pxAssertMsg(JITCompile != nullptr, "Compile JITCompile before DispatcherRegMiss.");
+
+	armAlignAsmPtr();
+	u8* retval = armGetCurrentCodePointer();
+
+	armAsm->Lsr(EDX, EAX, 16);
+	armAsm->Ldr(RDX, a64::MemOperand(RSTATE_x29, RDX, a64::LSL, 3));
+	armAsm->Lsr(EBX, EAX, 2);
+	armAsm->Ldr(RBX, a64::MemOperand(RDX, RBX, a64::LSL, 3));
+
+	// Skip caching uncompiled JITCompile stubs; the next jump after compilation
+	// will populate the real host block pointer.
+	armMoveAddressToReg(REX, JITCompile);
+	armAsm->Cmp(RBX, REX);
+	a64::Label skipCache;
+	armAsm->B(&skipCache, a64::Condition::eq);
+	armAsm->Stp(RAX, RBX, a64::MemOperand(RCX));
+	armBind(&skipCache);
+
+	armAsm->Br(RBX);
+	return retval;
+}
+
+// Emits an L1-resident eeJumpCache lookup + per-site indirect branch.
+// Hash ((pc >> 2) ^ (pc >> 11)) & 0x1ff touches only guest PC bits 2..19, so all
+// PS2 RAM virtual/physical segment aliases map to the identical cache entry.
+static void emitInlineDispatcherReg()
+{
+	pxAssertMsg(DispatcherRegMiss != nullptr, "Compile DispatcherRegMiss before emitInlineDispatcherReg.");
+
+	const size_t cacheOffset = ARM_FIELD_OFFSET(cpuRegistersPack, eeJumpCache);
+	pxAssert((cacheOffset & 0xfff) == 0 && cacheOffset <= 0xfff000);
+
+	armLoad(EAX, PTR_CPU(cpuRegs.pc));
+	armAsm->Add(RDX, RSTATE_CPU, cacheOffset);
+	armAsm->Eor(ECX, EAX, a64::Operand(EAX, a64::LSR, EE_JUMP_CACHE_BITS));
+	armAsm->And(RCX, RCX, (EE_JUMP_CACHE_ENTRIES - 1) << 2);
+	armAsm->Add(RCX, RDX, a64::Operand(RCX, a64::LSL, 2));
+	armAsm->Ldp(RDX, RBX, a64::MemOperand(RCX));
+	armAsm->Cmp(RDX, RAX);
+
+	const s64 missDisp = GetPCDisplacement(armGetCurrentCodePointer(), DispatcherRegMiss);
+	if (a64::Instruction::IsValidImmPCOffset(a64::CondBranchType, missDisp))
+	{
+		{
+			a64::SingleEmissionCheckScope guard(armAsm);
+			armAsm->b(missDisp, a64::Condition::ne);
+		}
+		armAsm->Br(RBX);
+	}
+	else
+	{
+		a64::Label cacheMiss;
+		armAsm->B(&cacheMiss, a64::Condition::ne);
+		armAsm->Br(RBX);
+		armBind(&cacheMiss);
+		armEmitJmp(DispatcherRegMiss);
+	}
+}
+
 // called when jumping to variable pc address
 static const void* _DynGen_DispatcherReg()
 {
 //	u8* retval = xGetPtr(); // fallthrough target, can't align it!
     u8* retval = armGetCurrentCodePointer();
 
-	// C equivalent:
-	// u32 addr = cpuRegs.pc;
-	// void(**base)() = (void(**)())recLUT[addr >> 16];
-	// base[addr >> 2]();
-//	xMOV(eax, ptr[&cpuRegs.pc]);
-//	xMOV(ebx, eax);
-//	xSHR(eax, 16);
-//	xMOV(rcx, ptrNative[xComplexAddress(rcx, recLUT, rax * wordsize)]);
-//	xJMP(ptrNative[rbx * (wordsize / 4) + rcx]);
-
-    armLoad(EAX, PTR_CPU(cpuRegs.pc));
-    ////
-    armAsm->Lsr(ECX, EAX, 16);
-    armAsm->Ldr(RCX, a64::MemOperand(RSTATE_x29, RCX, a64::LSL, 3));
-    ////
-    armAsm->Lsr(EAX, EAX, 2);
-    armAsm->Ldr(RAX, a64::MemOperand(RCX, RAX, a64::LSL, 3));
-    ////
-    armAsm->Br(RAX);
+	emitInlineDispatcherReg();
 
 	return retval;
 }
@@ -561,12 +617,14 @@ static void _DynGen_Dispatchers()
 //	const u8* start = xGetAlignedCallTarget();
     const u8* start = armGetCurrentCodePointer();
 
-	// Place the EventTest and DispatcherReg stuff at the top, because they get called the
-	// most and stand to benefit from strong alignment and direct referencing.
+	JITCompile = _DynGen_JITCompile();
+	DispatcherRegMiss = _DynGen_DispatcherRegMiss();
+
+	// Keep EventTest and DispatcherReg adjacent because EventTest falls straight through.
+	armAlignAsmPtr();
 	DispatcherEvent = _DynGen_DispatcherEvent();
 	DispatcherReg = _DynGen_DispatcherReg();
 
-	JITCompile = _DynGen_JITCompile();
 	EnterRecompiledCode = _DynGen_EnterRecompiledCode();
 	DispatchBlockDiscard = _DynGen_DispatchBlockDiscard();
 	DispatchPageReset = _DynGen_DispatchPageReset();
@@ -648,6 +706,7 @@ static void recReserve()
 	recPtr = SysMemory::GetEERec();
 	recPtrEnd = SysMemory::GetEERecEnd() - _64kb;
 	recReserveRAM();
+	ResetEeJumpCache();
 
 	pxAssertRel(!s_pInstCache, "InstCache not allocated");
 	s_nInstCacheSize = 128;
@@ -710,6 +769,7 @@ static void recResetRaw()
     recPtr = armEndBlock();
 
 	ClearRecLUT(reinterpret_cast<BASEBLOCK*>(recLutReserve_RAM.data()), recLutSize);
+	ResetEeJumpCache();
 	recRAMCopy.fill(0);
 
 	maxrecmem = 0;
@@ -912,6 +972,7 @@ void recClear(u32 addr, u32 size)
 		lowerextent = std::min(lowerextent, blockstart);
 		upperextent = std::max(upperextent, blockend);
 		pblock->SetFnptr((uptr)JITCompile);
+		g_cpuRegistersPack.eeJumpCache[EeJumpCacheIndex(blockstart)].guest_pc = ~0ULL;
 
 		blockidx--;
 	}
@@ -938,7 +999,19 @@ void recClear(u32 addr, u32 size)
 #endif
 
 	if (upperextent > lowerextent)
+	{
 		ClearRecLUT(PC_GETBLOCK(lowerextent), upperextent - lowerextent);
+		const u32 cleared_dwords = (upperextent - lowerextent) >> 2;
+		if (cleared_dwords >= EE_JUMP_CACHE_ENTRIES)
+		{
+			ResetEeJumpCache();
+		}
+		else
+		{
+			for (u32 pc_it = lowerextent; pc_it < upperextent; pc_it += 4)
+				g_cpuRegistersPack.eeJumpCache[EeJumpCacheIndex(pc_it)].guest_pc = ~0ULL;
+		}
+	}
 }
 
 
@@ -1549,7 +1622,7 @@ static void iBranchTest(u32 newpc)
 
 		if (newpc == 0xffffffff) {
 //            xJS(DispatcherReg);
-            armEmitJmp(DispatcherReg);
+            emitInlineDispatcherReg();
         }
 		else {
 //            recBlocks.Link(HWADDR(newpc), xJcc32(Jcc_Signed));

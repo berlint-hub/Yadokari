@@ -22,6 +22,7 @@
 #include "pcsx2/MTGS.h"
 #include "pcsx2/VMManager.h"
 
+#include "HorizonCores.h"
 #include "HorizonHost.h"
 
 #include <algorithm>
@@ -183,22 +184,30 @@ void Host::SetFullscreen(bool enabled)
 {
 }
 
-// Settings no-ops
 void Host::LoadSettings(SettingsInterface& si, std::unique_lock<std::mutex>& lock)
 {
+	(void)lock;
+	HorizonCores::SetFourCoreModeEnabled(si.GetBoolValue("Horizon", "UseFourCores", true));
 }
 
 void Host::CheckForSettingsChanges(const Pcsx2Config& old_config)
 {
+	(void)old_config;
 }
 
 bool Host::RequestResetSettings(bool folders, bool core, bool controllers, bool hotkeys, bool ui)
 {
+	(void)folders;
+	(void)core;
+	(void)controllers;
+	(void)hotkeys;
+	(void)ui;
 	return false;
 }
 
 void Host::SetDefaultUISettings(SettingsInterface& si)
 {
+	si.SetBoolValue("Horizon", "UseFourCores", true);
 }
 
 // Diagnostics

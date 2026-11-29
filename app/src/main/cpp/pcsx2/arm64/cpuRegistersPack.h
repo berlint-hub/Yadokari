@@ -12,6 +12,27 @@
 #include "vtlbDef.h"
 #include "ShuffleLanes.h"
 
+struct JitJumpCacheEntry
+{
+    u64 guest_pc;
+    uptr host_target;
+};
+
+static constexpr u32 EE_JUMP_CACHE_BITS = 9;
+static constexpr u32 EE_JUMP_CACHE_ENTRIES = 1u << EE_JUMP_CACHE_BITS;
+static constexpr u32 IOP_JUMP_CACHE_BITS = 8;
+static constexpr u32 IOP_JUMP_CACHE_ENTRIES = 1u << IOP_JUMP_CACHE_BITS;
+
+static __fi constexpr u32 EeJumpCacheIndex(u32 pc)
+{
+    return ((pc >> 2) ^ (pc >> (2 + EE_JUMP_CACHE_BITS))) & (EE_JUMP_CACHE_ENTRIES - 1);
+}
+
+static __fi constexpr u32 IopJumpCacheIndex(u32 pc)
+{
+    return ((pc >> 2) ^ (pc >> (2 + IOP_JUMP_CACHE_BITS))) & (IOP_JUMP_CACHE_ENTRIES - 1);
+}
+
 struct cpuRegistersPack
 {
     alignas(16) cpuRegisters cpuRegs{};
@@ -24,8 +45,10 @@ struct cpuRegistersPack
     alignas(16) mVU_SSE4 mVUss4;
     alignas(32) mVU_Globals mVUglob;
     alignas(64) vtlb_private::MapData vtlbdata;
+    alignas(4096) JitJumpCacheEntry eeJumpCache[EE_JUMP_CACHE_ENTRIES]{};
+    alignas(4096) JitJumpCacheEntry iopJumpCache[IOP_JUMP_CACHE_ENTRIES]{};
 };
-alignas(64) extern cpuRegistersPack g_cpuRegistersPack;
+alignas(4096) extern cpuRegistersPack g_cpuRegistersPack;
 ////
 static cpuRegisters& cpuRegs = g_cpuRegistersPack.cpuRegs;
 static fpuRegisters& fpuRegs = g_cpuRegistersPack.fpuRegs;

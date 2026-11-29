@@ -137,12 +137,12 @@ __fi void PSX_INT( IopEventId n, s32 ecycle )
 
 	psxSetNextBranchDelta(ecycle);
 
-#if defined(ANDROID)
-    const s32 iopDelta = (psxRegs.iopNextEventCycle - psxRegs.cycle) << 3; // cycle * 8
-#else
-	const float mutiplier = static_cast<float>(PS2CLK) / static_cast<float>(PSXCLK);
-	const s32 iopDelta = (psxRegs.iopNextEventCycle - psxRegs.cycle) * mutiplier;
-#endif
+	const s32 rawIopDelta = psxRegs.iopNextEventCycle - psxRegs.cycle;
+	s32 iopDelta;
+	if (PSXCLK == 36864000) [[likely]]
+		iopDelta = rawIopDelta << 3;
+	else
+		iopDelta = static_cast<s32>(rawIopDelta * (static_cast<float>(PS2CLK) / static_cast<float>(PSXCLK)));
 
 	if (psxRegs.iopCycleEE < iopDelta)
 	{

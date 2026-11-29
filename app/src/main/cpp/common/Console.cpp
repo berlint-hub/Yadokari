@@ -9,8 +9,13 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 #include <vector>
 #include <utility>
 
@@ -65,13 +70,235 @@ namespace Log
 	static std::string s_file_path;
 	static std::mutex s_file_mutex;
 
-#ifdef __SWITCH__
-	// The Switch log file lives on the SD card, whose write latency is high and
-	// wildly inconsistent. Instead we keep the stream fully buffered and flush at
-	// most once per interval.
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
+	// The Switch log file lives on the SD card, whose write and FAT cluster-allocation
+	// latency routinely spikes to 300-1000 ms. Keep emulation and GS threads completely
+	// off stdio/SD locks by formatting into an in-memory double buffer and draining on a
+	// helper-core background thread.
 	static constexpr double SWITCH_FILE_FLUSH_INTERVAL_MS = 2000.0;
-	static constexpr size_t SWITCH_FILE_BUFFER_SIZE = 1 * 1024 * 1024;
-	static Common::Timer::Value s_last_file_flush = 0;
+	static constexpr size_t SWITCH_FILE_BUFFER_SIZE = 256 * 1024;
+	static constexpr size_t SWITCH_ASYNC_WAKE_BYTES = 64 * 1024;
+#ifndef ARMSX2_ASYNC_MAX_QUEUE_BYTES
+	static constexpr size_t SWITCH_ASYNC_MAX_QUEUE_BYTES = 4 * 1024 * 1024;
+#else
+	static constexpr size_t SWITCH_ASYNC_MAX_QUEUE_BYTES = ARMSX2_ASYNC_MAX_QUEUE_BYTES;
+#endif
+
+	static std::mutex s_file_config_mutex;
+
+	// Declared after s_file_handle and s_file_mutex so reverse static destruction stops
+	// and joins the worker before the underlying C file handle or mutex is destroyed.
+	struct SwitchAsyncFileLogger
+	{
+		std::mutex queue_mutex;
+		std::condition_variable queue_cv;
+		std::condition_variable flush_done_cv;
+		std::string pending_buf;
+		std::string write_buf;
+		u32 dropped_lines = 0;
+		u64 enqueued_seq = 0;
+		u64 flushed_seq = 0;
+		u64 flush_target_seq = 0;
+		bool flush_requested = false;
+		bool stop_requested = false;
+		bool worker_running = false;
+		std::atomic<bool> active{false};
+		std::thread worker;
+
+		~SwitchAsyncFileLogger()
+		{
+			Stop();
+		}
+
+		void Start()
+		{
+			std::unique_lock qlock(queue_mutex);
+			if (worker_running)
+				return;
+
+			pending_buf.clear();
+			write_buf.clear();
+			pending_buf.reserve(SWITCH_FILE_BUFFER_SIZE);
+			write_buf.reserve(SWITCH_FILE_BUFFER_SIZE);
+			dropped_lines = 0;
+			enqueued_seq = 0;
+			flushed_seq = 0;
+			flush_target_seq = 0;
+			flush_requested = false;
+			stop_requested = false;
+			worker_running = true;
+			active.store(true, std::memory_order_release);
+			qlock.unlock();
+
+			worker = std::thread([this]() { WorkerLoop(); });
+		}
+
+		void Stop()
+		{
+			active.store(false, std::memory_order_release);
+			{
+				std::lock_guard qlock(queue_mutex);
+				if (!worker_running && !worker.joinable())
+					return;
+				stop_requested = true;
+			}
+			queue_cv.notify_one();
+			if (worker.joinable())
+				worker.join();
+		}
+
+		void Flush()
+		{
+			std::unique_lock qlock(queue_mutex);
+			if (!worker_running)
+				return;
+
+			const u64 target = ++enqueued_seq;
+			flush_target_seq = std::max(flush_target_seq, target);
+			flush_requested = true;
+			qlock.unlock();
+			queue_cv.notify_one();
+
+			qlock.lock();
+			flush_done_cv.wait(qlock, [this, target]() {
+				return !worker_running || flushed_seq >= target;
+			});
+		}
+
+		void Enqueue(std::string_view message, bool log_timestamps, float timestamp_sec)
+		{
+			if (!active.load(std::memory_order_acquire)) [[unlikely]]
+				return;
+
+			char prefix[32];
+			size_t prefix_len = 0;
+			if (log_timestamps)
+			{
+				const int n = std::snprintf(prefix, sizeof(prefix), TIMESTAMP_PRINTF_STRING, timestamp_sec);
+				if (n > 0)
+					prefix_len = std::min<size_t>(static_cast<size_t>(n), sizeof(prefix) - 1);
+			}
+
+			const size_t total_len = prefix_len + message.size() + 1;
+
+			bool should_wake = false;
+			{
+				std::lock_guard qlock(queue_mutex);
+				if (!active.load(std::memory_order_relaxed)) [[unlikely]]
+					return;
+
+				if (pending_buf.size() + total_len > SWITCH_ASYNC_MAX_QUEUE_BYTES && !pending_buf.empty()) [[unlikely]]
+				{
+					should_wake = (++dropped_lines == 1);
+				}
+				else
+				{
+					const bool was_empty = pending_buf.empty() && dropped_lines == 0;
+					if (dropped_lines > 0) [[unlikely]]
+					{
+						char drop_msg[96];
+						const int dn = std::snprintf(drop_msg, sizeof(drop_msg),
+							"[Log] Suppressed %u log lines (async SD queue full)\n", dropped_lines);
+						if (dn > 0)
+							pending_buf.append(drop_msg, static_cast<size_t>(dn));
+						dropped_lines = 0;
+					}
+
+					if (prefix_len > 0)
+						pending_buf.append(prefix, prefix_len);
+					if (!message.empty()) [[likely]]
+						pending_buf.append(message.data(), message.size());
+					pending_buf.push_back('\n');
+					++enqueued_seq;
+
+					should_wake = was_empty || pending_buf.size() >= SWITCH_ASYNC_WAKE_BYTES;
+				}
+			}
+
+			if (should_wake)
+				queue_cv.notify_one();
+		}
+
+		void WorkerLoop()
+		{
+			Common::Timer::Value last_flush_time = Common::Timer::GetCurrentValue();
+
+			for (;;)
+			{
+				{
+					std::unique_lock qlock(queue_mutex);
+					queue_cv.wait(qlock, [this]() {
+						return !pending_buf.empty() || dropped_lines > 0 || flush_requested || stop_requested;
+					});
+
+					if (!stop_requested && !flush_requested && dropped_lines == 0 && pending_buf.size() < SWITCH_ASYNC_WAKE_BYTES)
+					{
+						const double elapsed_ms =
+							Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - last_flush_time);
+						if (elapsed_ms < SWITCH_FILE_FLUSH_INTERVAL_MS)
+						{
+							const int remain_ms = std::max(1, static_cast<int>(SWITCH_FILE_FLUSH_INTERVAL_MS - elapsed_ms));
+							queue_cv.wait_for(qlock, std::chrono::milliseconds(remain_ms), [this]() {
+								return stop_requested || flush_requested || dropped_lines > 0 ||
+									pending_buf.size() >= SWITCH_ASYNC_WAKE_BYTES;
+							});
+						}
+					}
+				}
+
+				// Lock order is strictly s_file_mutex -> queue_mutex so TryFlushFileForCrash
+				// can drain pending_buf without any window where unwritten bytes sit outside pending_buf.
+				u32 dropped = 0;
+				u64 seq = 0;
+				bool force_flush = false;
+				{
+					std::lock_guard flock(s_file_mutex);
+					{
+						std::lock_guard qlock(queue_mutex);
+						write_buf.clear();
+						std::swap(pending_buf, write_buf);
+						dropped = std::exchange(dropped_lines, 0);
+						seq = enqueued_seq;
+						force_flush = flush_requested || stop_requested;
+					}
+
+					if (s_file_handle)
+					{
+						if (!write_buf.empty())
+							std::fwrite(write_buf.data(), 1, write_buf.size(), s_file_handle.get());
+						if (dropped > 0)
+							std::fprintf(s_file_handle.get(), "[Log] Suppressed %u log lines (async SD queue full)\n", dropped);
+
+						const Common::Timer::Value now = Common::Timer::GetCurrentValue();
+						if (force_flush ||
+							Common::Timer::ConvertValueToMilliseconds(now - last_flush_time) >= SWITCH_FILE_FLUSH_INTERVAL_MS)
+						{
+							std::fflush(s_file_handle.get());
+							last_flush_time = now;
+						}
+					}
+					write_buf.clear();
+				}
+
+				{
+					std::lock_guard qlock(queue_mutex);
+					flushed_seq = seq;
+					if (flush_requested && flushed_seq >= flush_target_seq)
+						flush_requested = false;
+
+					if (stop_requested && pending_buf.empty() && dropped_lines == 0 && !flush_requested)
+					{
+						worker_running = false;
+						flush_done_cv.notify_all();
+						break;
+					}
+					flush_done_cv.notify_all();
+				}
+			}
+		}
+	};
+
+	static SwitchAsyncFileLogger s_async_logger;
 #endif
 
 	static HostCallbackType s_host_callback;
@@ -326,6 +553,10 @@ void Log::SetDebugOutputLevel(LOGLEVEL level)
 
 __ri void Log::WriteToFile(LOGLEVEL level, ConsoleColors color, std::string_view message)
 {
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
+	const bool ts = s_log_timestamps;
+	s_async_logger.Enqueue(message, ts, ts ? GetCurrentMessageTime() : 0.0f);
+#else
 	std::unique_lock lock(s_file_mutex);
 	if (!s_file_handle) [[unlikely]]
 		return;
@@ -354,25 +585,34 @@ __ri void Log::WriteToFile(LOGLEVEL level, ConsoleColors color, std::string_view
 		}
 	}
 
-#ifdef __SWITCH__
-	// Throttle flushing to avoid stalling this thread on slow SD-card writes.
-	const Common::Timer::Value now = Common::Timer::GetCurrentValue();
-	if (Common::Timer::ConvertValueToMilliseconds(now - s_last_file_flush) >= SWITCH_FILE_FLUSH_INTERVAL_MS)
-	{
-		std::fflush(s_file_handle.get());
-		s_last_file_flush = now;
-	}
-#else
 	std::fflush(s_file_handle.get());
 #endif
 }
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
 bool Log::TryFlushFileForCrash(const char* text)
 {
-	std::unique_lock lock(s_file_mutex, std::try_to_lock);
-	if (!lock.owns_lock() || !s_file_handle)
+	std::unique_lock file_lock(s_file_mutex, std::try_to_lock);
+	if (!file_lock.owns_lock() || !s_file_handle)
 		return false;
+
+	{
+		std::unique_lock queue_lock(s_async_logger.queue_mutex, std::try_to_lock);
+		if (queue_lock.owns_lock())
+		{
+			if (!s_async_logger.pending_buf.empty())
+			{
+				std::fwrite(s_async_logger.pending_buf.data(), 1, s_async_logger.pending_buf.size(), s_file_handle.get());
+				s_async_logger.pending_buf.clear();
+			}
+			if (s_async_logger.dropped_lines > 0)
+			{
+				std::fprintf(s_file_handle.get(), "[Log] Suppressed %u log lines (async SD queue full)\n",
+					s_async_logger.dropped_lines);
+				s_async_logger.dropped_lines = 0;
+			}
+		}
+	}
 
 	if (text)
 		std::fputs(text, s_file_handle.get());
@@ -414,6 +654,60 @@ bool Log::ThrottleAdmit(ThrottleState& state, u32& out_suppressed)
 
 bool Log::SetFileOutputLevel(LOGLEVEL level, std::string path)
 {
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
+	std::lock_guard config_lock(s_file_config_mutex);
+
+	const bool new_enabled = (level > LOGLEVEL_NONE && !path.empty());
+	if (new_enabled)
+	{
+		bool need_reopen = false;
+		{
+			std::lock_guard flock(s_file_mutex);
+			need_reopen = (!s_file_handle || s_file_path != path);
+		}
+
+		if (need_reopen)
+		{
+			s_async_logger.Stop();
+
+			bool opened = false;
+			{
+				std::lock_guard flock(s_file_mutex);
+				s_file_handle.reset();
+				s_file_handle = FileSystem::OpenManagedSharedCFile(path.c_str(), "wb", FileSystem::FileShareMode::DenyWrite);
+				if (s_file_handle)
+				{
+					s_file_path = std::move(path);
+					std::setvbuf(s_file_handle.get(), nullptr, _IOFBF, SWITCH_FILE_BUFFER_SIZE);
+					opened = true;
+				}
+				else
+				{
+					s_file_path = {};
+					if (IsConsoleOutputEnabled())
+						WriteToConsole(LOGLEVEL_ERROR, Color_StrongRed, TinyString::from_format("Failed to open log file '{}'", path));
+				}
+			}
+
+			if (opened)
+				s_async_logger.Start();
+		}
+	}
+	else
+	{
+		s_async_logger.Stop();
+		std::lock_guard flock(s_file_mutex);
+		s_file_handle.reset();
+		s_file_path = {};
+	}
+
+	{
+		std::lock_guard flock(s_file_mutex);
+		s_file_level = s_file_handle ? level : LOGLEVEL_NONE;
+	}
+	UpdateMaxLevel();
+	return IsFileOutputEnabled();
+#else
 	std::unique_lock lock(s_file_mutex);
 
 	const bool was_enabled = (s_file_level > LOGLEVEL_NONE);
@@ -429,12 +723,6 @@ bool Log::SetFileOutputLevel(LOGLEVEL level, std::string path)
 				if (s_file_handle)
 				{
 					s_file_path = std::move(path);
-#ifdef __SWITCH__
-					// Fully buffer the SD-backed log so bursts don't each hit the card.
-					// Paired with the throttled flush in WriteToFile().
-					std::setvbuf(s_file_handle.get(), nullptr, _IOFBF, SWITCH_FILE_BUFFER_SIZE);
-					s_last_file_flush = Common::Timer::GetCurrentValue();
-#endif
 				}
 				else
 				{
@@ -455,10 +743,14 @@ bool Log::SetFileOutputLevel(LOGLEVEL level, std::string path)
 	s_file_level = s_file_handle ? level : LOGLEVEL_NONE;
 	UpdateMaxLevel();
 	return IsFileOutputEnabled();
+#endif
 }
 
 std::FILE* Log::GetFileLogHandle()
 {
+#if defined(__SWITCH__) || defined(ARMSX2_ASYNC_FILE_LOG)
+	s_async_logger.Flush();
+#endif
 	std::unique_lock lock(s_file_mutex);
 	return s_file_handle.get();
 }

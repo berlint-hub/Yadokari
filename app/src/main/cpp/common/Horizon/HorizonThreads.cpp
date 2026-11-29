@@ -10,7 +10,9 @@
 #include "common/Assertions.h"
 #include "common/Console.h"
 #include "common/Horizon/Horizon.h"
+#include "common/Horizon/HorizonCores.h"
 
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -169,16 +171,27 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 		return false;
 	}
 
-	u64 allowed_cores = 0;
-	if (R_FAILED(svcGetInfo(&allowed_cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || allowed_cores == 0)
+	const u64 allowed_cores = HorizonCores::GetEffectiveAllowedCoreMask();
+	if (allowed_cores == 0)
 	{
 		Console.Warning("SetAffinity(0x%llx): InfoType_CoreMask unavailable.",
 			static_cast<unsigned long long>(processor_mask));
 		return false;
 	}
 
-	// Zero mask for unpin
-	const u64 mask = (processor_mask != 0) ? (processor_mask & allowed_cores) : allowed_cores;
+	HorizonCores::SetDedicatedEmuThread(m_native_handle, true);
+
+	// Zero mask for unpin: when 4-core mode is active, keep unpinned EE/VU1/GS threads on cores 0-2
+	// so Core 3 remains reserved exclusively for audio and background threads.
+	u64 unpinned_mask = allowed_cores;
+	if (HorizonCores::IsFourCoreModeActive())
+	{
+		const u64 emu_only = allowed_cores & ~static_cast<u64>(HorizonCores::GetHelperCoreMask());
+		if (emu_only != 0)
+			unpinned_mask = emu_only;
+	}
+
+	const u64 mask = (processor_mask != 0) ? (processor_mask & allowed_cores) : unpinned_mask;
 	if (mask == 0)
 	{
 		Console.Warning("SetAffinity(0x%llx): no requested core is grantable (allowed 0x%llx). "
@@ -322,5 +335,21 @@ Threading::ThreadHandle& Threading::Thread::operator=(Thread&& thread)
 
 void Threading::SetNameOfCurrentThread(const char* name)
 {
-	(void)name;
+	if (!name)
+		return;
+
+	if (std::strcmp(name, "CPU Thread") == 0 || std::strcmp(name, "MTVU") == 0 ||
+		std::strcmp(name, "GS") == 0 || std::strncmp(name, "GS-SW-", 6) == 0)
+	{
+		HorizonCores::SetDedicatedEmuThread((void*)pthread_self(), true);
+		if (std::strcmp(name, "GS") == 0)
+		{
+			// Ensure MTGS starts on Core 2 even before a VM boots (FullscreenUI menu)
+			// rather than sharing Core 3 with background I/O and audio threads.
+			const u64 allowed = HorizonCores::GetEffectiveAllowedCoreMask();
+			const u64 gs_mask = (allowed & 0x4ull) ? 0x4ull : allowed;
+			if (gs_mask != 0)
+				svcSetThreadCoreMask(CUR_THREAD_HANDLE, __builtin_ctzll(gs_mask), static_cast<u32>(gs_mask));
+		}
+	}
 }

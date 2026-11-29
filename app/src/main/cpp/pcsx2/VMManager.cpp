@@ -96,6 +96,7 @@
 
 #ifdef __SWITCH__
 #include "common/Horizon/Horizon.h"
+#include "common/Horizon/HorizonCores.h"
 #include "Horizon/HorizonSystemInfo.h"
 #endif
 
@@ -198,6 +199,9 @@ static u32 s_frame_advance_count = 0;
 static bool s_fast_boot_requested = false;
 static bool s_gs_open_on_initialize = false;
 static bool s_thread_affinities_set = false;
+#ifdef __SWITCH__
+static bool s_horizon_four_core_changed = false;
+#endif
 
 static LimiterModeType s_limiter_mode = LimiterModeType::Nominal;
 static s64 s_limiter_ticks_per_frame = 0;
@@ -930,7 +934,18 @@ void VMManager::LoadSettings()
 	SettingsInterface* si = Host::GetSettingsInterface();
 	LoadCoreSettings(*si);
 	Pad::LoadConfig(*si);
+#ifdef __SWITCH__
+	const u64 prev_eff_mask = HorizonCores::GetEffectiveAllowedCoreMask();
+	const u32 prev_helper_mask = HorizonCores::GetHelperCoreMask();
+#endif
 	Host::LoadSettings(*si, lock);
+#ifdef __SWITCH__
+	if (HorizonCores::GetEffectiveAllowedCoreMask() != prev_eff_mask ||
+		HorizonCores::GetHelperCoreMask() != prev_helper_mask)
+	{
+		s_horizon_four_core_changed = true;
+	}
+#endif
 	InputManager::ReloadSources(*si, lock);
 	LoadInputBindings(*si, lock);
 	UpdateLoggingSettings(*si);
@@ -1032,9 +1047,18 @@ void VMManager::ApplyGameFixes()
 	}
 
 #ifdef __SWITCH__
-	// The game database's VU1 clamp mode normally replaces the user's. This setting (usually per game) replaces it
-	// in turn, to trade accuracy for speed: Extra clamping is about a third of the hottest VU1 code in Gran Turismo 4.
+	// Game database VU clamp modes normally replace the user's. These settings (often per game) can override them,
+	// trading accuracy for speed. Extra clamping is about a third of the hottest VU1 code in Gran Turismo 4.
 	// Called with the settings lock held, so read the layered interface directly.
+	const int vu0_clamp = Host::GetSettingsInterface()->GetIntValue("EmuCore/CPU/Recompiler", "vu0ClampOverride", -1);
+	if (vu0_clamp >= 0 && vu0_clamp <= 3)
+	{
+		Console.WriteLn("VU0 clamp mode %d (overrides the game database)", vu0_clamp);
+		EmuConfig.Cpu.Recompiler.vu0Overflow = (vu0_clamp >= 1);
+		EmuConfig.Cpu.Recompiler.vu0ExtraOverflow = (vu0_clamp >= 2);
+		EmuConfig.Cpu.Recompiler.vu0SignOverflow = (vu0_clamp >= 3);
+	}
+
 	const int vu1_clamp = Host::GetSettingsInterface()->GetIntValue("EmuCore/CPU/Recompiler", "vu1ClampOverride", -1);
 	if (vu1_clamp >= 0 && vu1_clamp <= 3)
 	{
@@ -3416,9 +3440,18 @@ void VMManager::CheckForMiscConfigChanges(const Pcsx2Config& old_config)
 			ShutdownDiscordPresence();
 	}
 
-	if (HasValidVM() && (EmuConfig.EnableThreadPinning != old_config.EnableThreadPinning ||
-							(s_thread_affinities_set && EmuConfig.Speedhacks.vuThread != old_config.Speedhacks.vuThread)))
+	bool force_repin = (s_thread_affinities_set && EmuConfig.Speedhacks.vuThread != old_config.Speedhacks.vuThread);
+#ifdef __SWITCH__
+	if (s_horizon_four_core_changed)
 	{
+		s_horizon_four_core_changed = false;
+		force_repin = true;
+	}
+#endif
+	if (HasValidVM() && (EmuConfig.EnableThreadPinning != old_config.EnableThreadPinning || force_repin))
+	{
+		if (force_repin)
+			s_thread_affinities_set = !EmuConfig.EnableThreadPinning;
 		SetEmuThreadAffinities();
 	}
 }
@@ -3502,24 +3535,33 @@ void VMManager::EnforceAchievementsChallengeModeSettings()
 	EmuConfig.Speedhacks.EECycleRate =
 		std::max<decltype(EmuConfig.Speedhacks.EECycleRate)>(EmuConfig.Speedhacks.EECycleRate, 0);
 	EmuConfig.Speedhacks.EECycleSkip = 0;
+	EmuConfig.Speedhacks.VU1CycleSkip = 0;
 }
 
 void VMManager::LogUnsafeSettingsToConsole(const std::string& messages)
 {
-	// a not-great way of getting rid of the icons for the console message
+	// Replace 3-byte UTF-8 Private Use Area FontAwesome icons (U+E000..U+F8FF) with text tags.
 	std::string console_messages(messages);
+	std::string::size_type search_pos = 0;
 	for (;;)
 	{
-		const std::string::size_type pos = console_messages.find("\xef");
-		if (pos != std::string::npos)
-		{
-			console_messages.erase(pos, pos + 3);
-			console_messages.insert(pos, "[Unsafe Settings]");
-		}
-		else
-		{
+		const std::string::size_type pos = console_messages.find('\xef', search_pos);
+		if (pos == std::string::npos)
 			break;
+
+		if (pos + 3 <= console_messages.size())
+		{
+			const u8 b1 = static_cast<u8>(console_messages[pos + 1]);
+			const u8 b2 = static_cast<u8>(console_messages[pos + 2]);
+			if ((b1 & 0xc0) == 0x80 && b1 <= 0xa3 && (b2 & 0xc0) == 0x80)
+			{
+				static constexpr std::string_view tag = "[Unsafe Settings]";
+				console_messages.replace(pos, 3, tag);
+				search_pos = pos + tag.size();
+				continue;
+			}
 		}
+		search_pos = pos + 1;
 	}
 	ConsoleLogWriter<LOGLEVEL_INFO>::Warning(console_messages);
 }
@@ -3544,6 +3586,8 @@ void VMManager::WarnAboutUnsafeSettings()
 		append(ICON_FA_TACHOMETER_ALT,
 			TRANSLATE_SV("VMManager", "Cycle rate/skip is not at default, this may crash or make games run too slow."));
 	}
+	if (EmuConfig.Speedhacks.VU1CycleSkip != 0)
+		append(ICON_FA_EXCLAMATION_TRIANGLE, TRANSLATE_SV("VMManager", "Experimental VU1 cycle skipping drops complete VU1 dispatches and can cause severe graphical and gameplay errors."));
 
 	const bool is_sw_renderer = EmuConfig.GS.Renderer == GSRendererType::SW;
 	if (!is_sw_renderer)
@@ -3955,6 +3999,7 @@ void VMManager::SetHardwareDependentDefaultSettings(SettingsInterface& si)
 {
 	si.SetBoolValue("EmuCore/Speedhacks", "vuThread", true);
 	si.SetBoolValue("EmuCore", "EnableThreadPinning", true);
+	si.SetBoolValue("Horizon", "UseFourCores", true);
 }
 
 #else
@@ -3982,7 +4027,7 @@ void VMManager::SetEmuThreadAffinities()
 	if (s_thread_affinities_set == new_pin_enable)
 		return;
 
-	s_thread_affinities_set = EmuConfig.EnableThreadPinning;
+	s_thread_affinities_set = new_pin_enable;
 
 	EnsureCPUInfoInitialized();
 

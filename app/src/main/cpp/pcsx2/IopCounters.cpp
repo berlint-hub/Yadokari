@@ -82,76 +82,105 @@ static bool psxRcntCanCount(int cntidx)
 	return true;
 }
 
-static void psxRcntSync(int cntidx)
+static bool psxRcntSync(int cntidx)
 {
-	if ((psxCounters[cntidx].currentIrqMode.repeatInterrupt) && !(psxCounters[cntidx].currentIrqMode.toggleInterrupt))
+	psxCounter& counter = psxCounters[cntidx];
+	if (counter.currentIrqMode.repeatInterrupt && !counter.currentIrqMode.toggleInterrupt)
 	{ //Repeat IRQ mode Pulsed, resets a few cycles after the interrupt, this should do.
-		psxCounters[cntidx].mode.intrEnable = true;
+		counter.mode.intrEnable = true;
 	}
 
-	if (psxRcntCanCount(cntidx) && psxCounters[cntidx].rate != PSXHBLANK)
+	const u32 rate = counter.rate;
+	if (rate != PSXHBLANK && psxRcntCanCount(cntidx))
 	{
-		const u32 change = (psxRegs.cycle - psxCounters[cntidx].startCycle) / psxCounters[cntidx].rate;
-		if (change > 0)
+		const u32 elapsed = psxRegs.cycle - counter.startCycle;
+		if (rate != 0 && (rate & (rate - 1)) == 0) [[likely]]
 		{
-			psxCounters[cntidx].count += change;
-			psxCounters[cntidx].startCycle += change * psxCounters[cntidx].rate;
-
-			psxCounters[cntidx].startCycle &= ~(psxCounters[cntidx].rate - 1);
+			// Rates 1, 8, 16, 256: avoid unpipelined runtime udiv on Cortex-A57.
+			const u32 shift = static_cast<u32>(__builtin_ctz(rate));
+			const u32 change = elapsed >> shift;
+			if (change > 0)
+			{
+				counter.count += change;
+				counter.startCycle = (counter.startCycle + (change << shift)) & ~(rate - 1);
+			}
 		}
+		else if (rate == PSXPIXEL) [[likely]]
+		{
+			const u32 change = elapsed / PSXPIXEL;
+			if (change > 0)
+			{
+				counter.count += change;
+				counter.startCycle = (counter.startCycle + change * PSXPIXEL) & ~(PSXPIXEL - 1);
+			}
+		}
+		else if (rate != 0)
+		{
+			const u32 change = elapsed / rate;
+			if (change > 0)
+			{
+				counter.count += change;
+				counter.startCycle = (counter.startCycle + change * rate) & ~(rate - 1);
+			}
+		}
+		return true;
 	}
-	else
-	{
-		if (psxCounters[cntidx].mode.gateEnable && psxCounters[cntidx].mode.gateMode == IOPCNT_GATE_CNT_HIGH_ZERO_OFF)
-			psxCounters[cntidx].count = 0;
 
-		psxCounters[cntidx].startCycle = psxRegs.cycle;
-	}
+	if (counter.mode.gateEnable && counter.mode.gateMode == IOPCNT_GATE_CNT_HIGH_ZERO_OFF)
+		counter.count = 0;
+
+	counter.startCycle = psxRegs.cycle;
+	return false;
 }
 
-static void _rcntSet(int cntidx)
+static bool _rcntUpdateDelta(int cntidx)
 {
-	u64 overflowCap = (cntidx >= 3) ? 0x100000000ULL : 0x10000;
-	u64 c;
-
+	const u64 overflowCap = (cntidx >= 3) ? 0x100000000ULL : 0x10000ULL;
 	const psxCounter& counter = psxCounters[cntidx];
-
-	// psxNextCounter is relative to the psxRegs.cycle when rcntUpdate() was last called.
-	// However, the current _rcntSet could be called at any cycle count, so we need to take
-	// that into account.  Adding the difference from that cycle count to the current one
-	// will do the trick!
-
-	if (counter.rate == PSXHBLANK || !psxRcntCanCount(cntidx))
-		return;
 
 	// check for special cases where the overflow or target has just passed
 	// (we probably missed it because we're doing/checking other things)
 	if (counter.count > overflowCap || counter.count > counter.target)
 	{
 		psxNextDeltaCounter = 4;
-		return;
+		return false;
 	}
 
-	c = (u64)((overflowCap - counter.count) * counter.rate) - (psxRegs.cycle - counter.startCycle);
-	c += psxRegs.cycle - psxNextStartCounter; // adjust for time passed since last rcntUpdate();
+	// psxNextCounter is relative to the psxRegs.cycle when rcntUpdate() was last called.
+	// However, the current _rcntSet could be called at any cycle count, so we need to take
+	// that into account.  Adding the difference from that cycle count to the current one
+	// will do the trick!
+	const u64 elapsedFromStart = static_cast<u32>(psxRegs.cycle - counter.startCycle);
+	const u64 elapsedSinceUpdate = static_cast<u32>(psxRegs.cycle - psxNextStartCounter);
+	bool updated = false;
 
-	if (c < (u64)psxNextDeltaCounter)
+	u64 c = static_cast<u64>((overflowCap - counter.count) * counter.rate) - elapsedFromStart + elapsedSinceUpdate;
+	if (c < static_cast<u64>(psxNextDeltaCounter))
 	{
-		psxNextDeltaCounter = (u32)c;
-		psxSetNextBranch(psxNextStartCounter, psxNextDeltaCounter); //Need to update on counter resets/target changes
+		psxNextDeltaCounter = static_cast<u32>(c);
+		updated = true;
 	}
 
 	if (counter.target & IOPCNT_FUTURE_TARGET)
+		return updated;
+
+	c = static_cast<u64>(static_cast<s64>((counter.target - counter.count) * counter.rate)) - elapsedFromStart + elapsedSinceUpdate;
+	if (c < static_cast<u64>(psxNextDeltaCounter))
+	{
+		psxNextDeltaCounter = static_cast<u32>(c);
+		updated = true;
+	}
+
+	return updated;
+}
+
+static void _rcntSet(int cntidx)
+{
+	if (psxCounters[cntidx].rate == PSXHBLANK || !psxRcntCanCount(cntidx))
 		return;
 
-	c = (s64)((counter.target - counter.count) * counter.rate) - (psxRegs.cycle - counter.startCycle);
-	c += psxRegs.cycle - psxNextStartCounter; // adjust for time passed since last rcntUpdate();
-
-	if (c < (u64)psxNextDeltaCounter)
-	{
-		psxNextDeltaCounter = (u32)c;
+	if (_rcntUpdateDelta(cntidx))
 		psxSetNextBranch(psxNextStartCounter, psxNextDeltaCounter); //Need to update on counter resets/target changes
-	}
 }
 
 
@@ -455,25 +484,19 @@ void psxVBlankEnd()
 
 void psxRcntUpdate()
 {
-	int i;
-
 	psxNextDeltaCounter = 0x7fffffff;
 	psxNextStartCounter = psxRegs.cycle;
 
-	for (i = 0; i < 6; i++)
+	u32 active_mask = 0;
+	for (int i = 0; i < 6; i++)
 	{
 		// don't count disabled or hblank counters...
 		// We can't check the ALTSOURCE flag because the PSXCLOCK source *should*
 		// be counted here.
-
-		psxRcntSync(i);
-
-		if (psxCounters[i].rate == PSXHBLANK)
+		if (!psxRcntSync(i))
 			continue;
 
-		if (!psxRcntCanCount(i))
-			continue;
-
+		active_mask |= (1u << i);
 		_rcntTestOverflow(i);
 		_rcntTestTarget(i);
 	}
@@ -491,8 +514,12 @@ void psxRcntUpdate()
 	if (diffusb >= psxCounters[7].deltaCycles)
 	{
 		USBasync(diffusb);
-		psxCounters[7].startCycle += psxCounters[7].rate * (diffusb / psxCounters[7].rate);
-		psxCounters[7].deltaCycles = psxCounters[7].rate;
+		const u32 usb_rate = psxCounters[7].rate;
+		if (usb_rate != 0 && static_cast<u32>(diffusb) >= usb_rate && static_cast<u32>(diffusb) < usb_rate * 2u) [[likely]]
+			psxCounters[7].startCycle += usb_rate;
+		else
+			psxCounters[7].startCycle += usb_rate * (diffusb / usb_rate);
+		psxCounters[7].deltaCycles = usb_rate;
 	}
 	else
 		cusb -= diffusb;
@@ -500,8 +527,14 @@ void psxRcntUpdate()
 	if (cusb < psxNextDeltaCounter)
 		psxNextDeltaCounter = cusb;
 
-	for (i = 0; i < 6; i++)
-		_rcntSet(i);
+	s32 branch_delta = 0x7fffffff;
+	for (int i = 0; i < 6; i++)
+	{
+		if ((active_mask & (1u << i)) && _rcntUpdateDelta(i))
+			branch_delta = psxNextDeltaCounter;
+	}
+	if (branch_delta < 0x7fffffff)
+		psxSetNextBranch(psxNextStartCounter, branch_delta);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////

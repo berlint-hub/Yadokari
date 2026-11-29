@@ -34,7 +34,7 @@ using namespace R5900;	// for R5900 disasm tools
 s32 EEsCycle;		// used to sync the IOP to the EE
 u32 EEoCycle;
 
-alignas(64) cpuRegistersPack g_cpuRegistersPack;
+alignas(4096) cpuRegistersPack g_cpuRegistersPack;
 alignas(16) tlbs tlb[48];
 cachedTlbs_t cachedTlbs;
 
@@ -438,12 +438,12 @@ __fi void _cpuEventTest_Shared()
 	CpuVU1->ExecuteBlock();
 
     // ---- Schedule Next Event Test --------------
-#if defined(ANDROID)
-    const s32 nextIopEventDeta = (psxRegs.iopNextEventCycle - psxRegs.cycle) << 3;
-#else
-    const float mutiplier = static_cast<float>(PS2CLK) / static_cast<float>(PSXCLK);
-    const s32 nextIopEventDeta = ((psxRegs.iopNextEventCycle - psxRegs.cycle) * mutiplier);
-#endif
+	const s32 rawIopDelta = psxRegs.iopNextEventCycle - psxRegs.cycle;
+	s32 nextIopEventDeta;
+	if (PSXCLK == 36864000) [[likely]]
+		nextIopEventDeta = rawIopDelta << 3;
+	else
+		nextIopEventDeta = static_cast<s32>(rawIopDelta * (static_cast<float>(PS2CLK) / static_cast<float>(PSXCLK)));
 
     // 8 or more cycles behind and there's an event scheduled
     if (EEsCycle >= nextIopEventDeta)

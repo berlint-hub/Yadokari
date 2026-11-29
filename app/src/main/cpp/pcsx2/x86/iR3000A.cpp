@@ -154,9 +154,19 @@ static void iopRecRecompile(u32 startpc);
 
 static const void* iopDispatcherEvent = nullptr;
 static const void* iopDispatcherReg = nullptr;
+static const void* iopDispatcherRegMiss = nullptr;
 static const void* iopJITCompile = nullptr;
 static const void* iopEnterRecompiledCode = nullptr;
 static const void* iopExitRecompiledCode = nullptr;
+
+static void ResetIopJumpCache()
+{
+	for (JitJumpCacheEntry& entry : g_cpuRegistersPack.iopJumpCache)
+	{
+		entry.guest_pc = ~0ULL;
+		entry.host_target = 0;
+	}
+}
 
 static void recEventTest()
 {
@@ -167,9 +177,8 @@ static void recEventTest()
 // dispatches to the recompiled block address.
 static const void* _DynGen_JITCompile()
 {
-	pxAssertMsg(iopDispatcherReg != NULL, "Please compile the DispatcherReg subroutine *before* JITComple.  Thanks.");
-
 //	u8* retval = xGetPtr();
+    armAlignAsmPtr();
     u8* retval = armGetCurrentCodePointer();
 
 //	xFastCall((void*)iopRecRecompile, ptr32[&psxRegs.pc]);
@@ -195,27 +204,72 @@ static const void* _DynGen_JITCompile()
 	return retval;
 }
 
+static const void* _DynGen_DispatcherRegMiss()
+{
+	pxAssertMsg(iopJITCompile != nullptr, "Compile iopJITCompile before iopDispatcherRegMiss.");
+
+	armAlignAsmPtr();
+	u8* retval = armGetCurrentCodePointer();
+
+	armAsm->Lsr(EDX, EAX, 16);
+	armAsm->Ldr(RDX, a64::MemOperand(RSTATE_x29, RDX, a64::LSL, 3));
+	armAsm->Lsr(EBX, EAX, 2);
+	armAsm->Ldr(RBX, a64::MemOperand(RDX, RBX, a64::LSL, 3));
+
+	armMoveAddressToReg(REX, iopJITCompile);
+	armAsm->Cmp(RBX, REX);
+	a64::Label skipCache;
+	armAsm->B(&skipCache, a64::Condition::eq);
+	armAsm->Stp(RAX, RBX, a64::MemOperand(RCX));
+	armBind(&skipCache);
+
+	armAsm->Br(RBX);
+	return retval;
+}
+
+// Hash ((pc >> 2) ^ (pc >> 10)) & 0xff touches only guest PC bits 2..17 (< 21),
+// so all 2 MB IOP RAM segment mirrors map to the identical cache entry.
+static void emitInlineIopDispatcherReg()
+{
+	pxAssertMsg(iopDispatcherRegMiss != nullptr, "Compile iopDispatcherRegMiss before emitInlineIopDispatcherReg.");
+
+	const size_t cacheOffset = ARM_FIELD_OFFSET(cpuRegistersPack, iopJumpCache);
+	pxAssert((cacheOffset & 0xfff) == 0 && cacheOffset <= 0xfff000);
+
+	armLoad(EAX, PTR_CPU(psxRegs.pc));
+	armAsm->Add(RDX, RSTATE_CPU, cacheOffset);
+	armAsm->Eor(ECX, EAX, a64::Operand(EAX, a64::LSR, IOP_JUMP_CACHE_BITS));
+	armAsm->And(RCX, RCX, (IOP_JUMP_CACHE_ENTRIES - 1) << 2);
+	armAsm->Add(RCX, RDX, a64::Operand(RCX, a64::LSL, 2));
+	armAsm->Ldp(RDX, RBX, a64::MemOperand(RCX));
+	armAsm->Cmp(RDX, RAX);
+
+	const s64 missDisp = GetPCDisplacement(armGetCurrentCodePointer(), iopDispatcherRegMiss);
+	if (a64::Instruction::IsValidImmPCOffset(a64::CondBranchType, missDisp))
+	{
+		{
+			a64::SingleEmissionCheckScope guard(armAsm);
+			armAsm->b(missDisp, a64::Condition::ne);
+		}
+		armAsm->Br(RBX);
+	}
+	else
+	{
+		a64::Label cacheMiss;
+		armAsm->B(&cacheMiss, a64::Condition::ne);
+		armAsm->Br(RBX);
+		armBind(&cacheMiss);
+		armEmitJmp(iopDispatcherRegMiss);
+	}
+}
+
 // called when jumping to variable pc address
 static const void* _DynGen_DispatcherReg()
 {
 //	u8* retval = xGetPtr();
     u8* retval = armGetCurrentCodePointer();
 
-//	xMOV(eax, ptr[&psxRegs.pc]);
-//	xMOV(ebx, eax);
-//	xSHR(eax, 16);
-//	xMOV(rcx, ptrNative[xComplexAddress(rcx, psxRecLUT, rax * wordsize)]);
-//	xJMP(ptrNative[rbx * (wordsize / 4) + rcx]);
-
-    armLoad(EAX, PTR_CPU(psxRegs.pc));
-    ////
-    armAsm->Lsr(ECX, EAX, 16);
-    armAsm->Ldr(RCX, a64::MemOperand(RSTATE_x29, RCX, a64::LSL, 3));
-    ////
-    armAsm->Lsr(EAX, EAX, 2);
-    armAsm->Ldr(RAX, a64::MemOperand(RCX, RAX, a64::LSL, 3));
-    ////
-    armAsm->Br(RAX);
+	emitInlineIopDispatcherReg();
 
 	return retval;
 }
@@ -230,15 +284,18 @@ static const void* _DynGen_EnterRecompiledCode()
 	// code gets invoked quite a lot).
 
 //	u8* retval = xGetPtr();
+    armAlignAsmPtr();
     u8* retval = armGetCurrentCodePointer();
 
 	{ // Properly scope the frame prologue/epilogue
 #ifdef ENABLE_VTUNE
 		xScopedStackFrame frame(true, true);
 #else
-//		xScopedStackFrame frame(false, true);
-        armBeginStackFrame();
+		// R3000A JIT never touches vector/FP registers; skip saving/restoring d8-d15
+		// across the ~48k/sec IOP execution bursts.
+        armBeginStackFrame(false);
 #endif
+        armMoveAddressToReg(RSTATE_CPU, &g_cpuRegistersPack);
         armMoveAddressToReg(RSTATE_x26, iopMem->Main);
         armMoveAddressToReg(RSTATE_x29, &psxRecLUT);
 
@@ -248,7 +305,7 @@ static const void* _DynGen_EnterRecompiledCode()
 		// Save an exit point
 		iopExitRecompiledCode = armGetCurrentCodePointer();
 
-        armEndStackFrame();
+        armEndStackFrame(false);
 	}
 
 //	xRET();
@@ -262,14 +319,15 @@ static void _DynGen_Dispatchers()
 //	const u8* start = xGetAlignedCallTarget();
     const u8* start = armGetCurrentCodePointer();
 
-	// Place the EventTest and DispatcherReg stuff at the top, because they get called the
-	// most and stand to benefit from strong alignment and direct referencing.
+	iopJITCompile = _DynGen_JITCompile();
+	iopDispatcherRegMiss = _DynGen_DispatcherRegMiss();
+
+	armAlignAsmPtr();
 	iopDispatcherEvent = armGetCurrentCodePointer();
 //	xFastCall((void*)recEventTest);
     armEmitCall(reinterpret_cast<void *>(recEventTest));
 	iopDispatcherReg = _DynGen_DispatcherReg();
 
-	iopJITCompile = _DynGen_JITCompile();
 	iopEnterRecompiledCode = _DynGen_EnterRecompiledCode();
 
 	recBlocks.SetJITCompile(iopJITCompile);
@@ -952,6 +1010,7 @@ void recResetIOP()
 
 	iopClearRecLUT((BASEBLOCK*)m_recBlockAlloc,
 		(((Ps2MemSize::IopRam + Ps2MemSize::Rom + Ps2MemSize::Rom1 + Ps2MemSize::Rom2) / 4)));
+	ResetIopJumpCache();
 
 	for (int i = 0; i < 0x10000; i++)
 		recLUT_SetPage(psxRecLUT, 0, 0, 0, i, 0);
@@ -1102,7 +1161,17 @@ static __fi u32 psxRecClearMem(u32 pc)
 		}
 	}
 
-	iopClearRecLUT(PSX_GETBLOCK(lowerextent), (upperextent - lowerextent) / 4);
+	const u32 cleared_dwords = (upperextent - lowerextent) / 4;
+	iopClearRecLUT(PSX_GETBLOCK(lowerextent), cleared_dwords);
+	if (cleared_dwords >= IOP_JUMP_CACHE_ENTRIES)
+	{
+		ResetIopJumpCache();
+	}
+	else
+	{
+		for (u32 pc_it = lowerextent; pc_it < upperextent; pc_it += 4)
+			g_cpuRegistersPack.iopJumpCache[IopJumpCacheIndex(pc_it)].guest_pc = ~0ULL;
+	}
 
 	return upperextent - pc;
 }
@@ -1163,8 +1232,7 @@ void psxSetBranchReg(u32 reg)
 	_psxFlushCall(FLUSH_EVERYTHING);
 	iPsxBranchTest(0xffffffff, 1);
 
-//	JMP32((uptr)iopDispatcherReg - ((uptr)x86Ptr + 5));
-    armEmitJmp(iopDispatcherReg);
+	emitInlineIopDispatcherReg();
 }
 
 void psxSetBranchImm(u32 imm)
