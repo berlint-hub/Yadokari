@@ -240,15 +240,38 @@ jobs:
 
           NAME="Switch build ($GITHUB_REF_NAME)"
           NOTES="Automatic Vulkan build of \`$GITHUB_REF_NAME\` at $GITHUB_SHA. Install it from the app: main menu > Update."
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            # Move the channel's tag to this commit and refresh the release text.
-            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-            gh release edit "$TAG" --title "$NAME" --notes "$NOTES" --prerelease
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$NAME" --notes "$NOTES" --prerelease
-          fi
+          publish_to_tag() {
+            local target_tag="$1"
+            local rel_title="$2"
+            if gh release view "$target_tag" > /dev/null 2>&1; then
+              gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$target_tag" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+              gh release edit "$target_tag" --title "$rel_title" --notes "$NOTES" --prerelease
+            else
+              gh release create "$target_tag" --target "$GITHUB_SHA" --title "$rel_title" --notes "$NOTES" --prerelease
+            fi
+            # The .nro goes up first: version.txt only announces a build once its .nro is in place.
+            gh release upload "$target_tag" artifact/armsx2nx.nro --clobber
+            gh release upload "$target_tag" version.txt --clobber
+            echo "Published https://github.com/$GH_REPO/releases/tag/$target_tag" >> "$GITHUB_STEP_SUMMARY"
+          }
 
-          # The .nro goes up first: version.txt only announces a build once its .nro is in place.
-          gh release upload "$TAG" artifact/armsx2nx.nro --clobber
-          gh release upload "$TAG" version.txt --clobber
-          echo "Published https://github.com/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          publish_to_tag "$TAG" "$NAME"
+
+          # Arena sessions create a new arena/<id> branch each time; also publish to a rolling
+          # "nightly-arena" channel and refresh prior Arena channels so already-installed Switch
+          # builds see the update immediately under "This Arena branch" / "Latest Arena build".
+          case "$GITHUB_REF_NAME" in
+            arena/*)
+              publish_to_tag "nightly-arena" "Switch build (Latest Arena: $GITHUB_REF_NAME)"
+              if ! gh release view nightly > /dev/null 2>&1; then
+                publish_to_tag "nightly" "Switch build ($GITHUB_REF_NAME)"
+              fi
+              for old_tag in $(gh release list --limit 30 --json tagName --jq '.[].tagName' | grep -E '^nightly-(arena-|ccr-)' || true); do
+                if [ "$old_tag" != "$TAG" ] && [ "$old_tag" != "nightly-arena" ]; then
+                  gh release upload "$old_tag" artifact/armsx2nx.nro --clobber
+                  gh release upload "$old_tag" version.txt --clobber
+                  echo "Mirrored update to existing channel $old_tag" >> "$GITHUB_STEP_SUMMARY"
+                fi
+              done
+              ;;
+          esac

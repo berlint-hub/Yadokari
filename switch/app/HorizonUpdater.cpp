@@ -91,7 +91,8 @@ namespace
 
 	std::string Channel()
 	{
-		return Host::GetBaseStringSettingValue(SETTINGS_SECTION, "UpdateChannel", ARMSX2_UPDATE_TAG);
+		const char* fallback = ( std::strncmp(ARMSX2_UPDATE_TAG, "nightly-arena-", 14) == 0 ) ? "nightly-arena" : ARMSX2_UPDATE_TAG;
+		return Host::GetBaseStringSettingValue(SETTINGS_SECTION, "UpdateChannel", fallback);
 	}
 
 	std::string AssetUrl(const std::string& repo, const std::string& channel, const char* asset)

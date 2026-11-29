@@ -3683,19 +3683,24 @@ void FullscreenUI::DrawInterfaceSettingsPage()
 		const char* const default_channel = HorizonUpdater::GetDefaultChannel();
 		const bool has_branch_channel =
 			default_channel && default_channel[0] != '\0' && std::strcmp(default_channel, "nightly") != 0;
+		const bool is_arena_channel =
+			has_branch_channel && std::strncmp(default_channel, "nightly-arena", 13) == 0;
 		static constexpr const char* s_update_channel_names[] = {
 			FSUI_NSTR("Nightly (default branch)"),
+			FSUI_NSTR("Latest Arena build"),
 			FSUI_NSTR("This Arena branch"),
 		};
 		static const char* const s_update_channel_values[] = {
 			"nightly",
+			"nightly-arena",
 			(default_channel && default_channel[0] != '\0') ? default_channel : "nightly",
 		};
-		const size_t update_channel_count = has_branch_channel ? std::size(s_update_channel_names) : 1u;
+		const size_t update_channel_count = has_branch_channel ? std::size(s_update_channel_names) : 2u;
+		const char* const effective_default = is_arena_channel ? "nightly-arena" : (has_branch_channel ? default_channel : "nightly");
 		MenuHeading(FSUI_CSTR("Updates"));
 		DrawStringListSetting(bsi, FSUI_CSTR("Update Channel"),
-			FSUI_CSTR("Selects which build the Downloads menu checks. Nightly follows the default branch; the Arena channel follows this development branch."),
-			"Horizon", "UpdateChannel", has_branch_channel ? default_channel : "nightly", s_update_channel_names,
+			FSUI_CSTR("Selects which build the Downloads menu checks. Latest Arena build follows the newest build from any Arena session; Nightly follows the default branch."),
+			"Horizon", "UpdateChannel", effective_default, s_update_channel_names,
 			s_update_channel_values, update_channel_count, true);
 	}
 #endif
