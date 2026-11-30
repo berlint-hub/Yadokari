@@ -208,6 +208,24 @@ __fi void mVUanalyzeFMAC4(mV, int Fs, int Ft)
 // IALU - IALU Opcodes
 //------------------------------------------------------------------
 
+__fi bool mVUhasConstVI(mV, int xReg, u16& valueOut)
+{
+	if (isCOP2 || EmuConfig.Gamefixes.IbitHack)
+		return false;
+	if (xReg == 0)
+	{
+		valueOut = 0;
+		return true;
+	}
+	// VI15 can vary between block entries while global const propagation is disabled.
+	if (xReg > 0 && xReg < 15 && mVUconstReg[xReg].isValid)
+	{
+		valueOut = static_cast<u16>(mVUconstReg[xReg].regValue);
+		return true;
+	}
+	return false;
+}
+
 __fi void mVUanalyzeIALU1(mV, int Id, int Is, int It)
 {
 	if (!Id)
@@ -225,12 +243,76 @@ __fi void mVUanalyzeIALU2(mV, int Is, int It)
 	analyzeVIreg2(mVU, It, mVUlow.VI_write, 1);
 }
 
-__fi void mVUanalyzeIADDI(mV, int Is, int It, s16 imm)
+__fi void mVUanalyzeIADD(mV, int Id, int Is, int It)
 {
-	mVUanalyzeIALU2(mVU, Is, It);
-	if (!Is && !EmuConfig.Gamefixes.IbitHack)
+	u16 sVal = 0, tVal = 0;
+	const bool hasConst = mVUhasConstVI(mVU, Is, sVal) && mVUhasConstVI(mVU, It, tVal);
+	mVUanalyzeIALU1(mVU, Id, Is, It);
+	if (hasConst)
 	{
-		setConstReg(It, imm);
+		setConstReg(Id, static_cast<u16>(sVal + tVal));
+	}
+}
+
+__fi void mVUanalyzeISUB(mV, int Id, int Is, int It)
+{
+	u16 sVal = 0, tVal = 0;
+	const bool sameReg = !isCOP2 && !EmuConfig.Gamefixes.IbitHack && (Is == It);
+	const bool hasConst = sameReg || (mVUhasConstVI(mVU, Is, sVal) && mVUhasConstVI(mVU, It, tVal));
+	mVUanalyzeIALU1(mVU, Id, Is, It);
+	if (hasConst)
+	{
+		setConstReg(Id, sameReg ? 0 : static_cast<u16>(sVal - tVal));
+	}
+}
+
+__fi void mVUanalyzeIAND(mV, int Id, int Is, int It)
+{
+	u16 sVal = 0, tVal = 0;
+	const bool hasS = mVUhasConstVI(mVU, Is, sVal);
+	const bool hasT = mVUhasConstVI(mVU, It, tVal);
+	const bool zeroConst = (hasS && sVal == 0) || (hasT && tVal == 0);
+	mVUanalyzeIALU1(mVU, Id, Is, It);
+	if (zeroConst)
+	{
+		setConstReg(Id, 0);
+	}
+	else if (hasS && hasT)
+	{
+		setConstReg(Id, static_cast<u16>(sVal & tVal));
+	}
+}
+
+__fi void mVUanalyzeIOR(mV, int Id, int Is, int It)
+{
+	u16 sVal = 0, tVal = 0;
+	const bool hasConst = mVUhasConstVI(mVU, Is, sVal) && mVUhasConstVI(mVU, It, tVal);
+	mVUanalyzeIALU1(mVU, Id, Is, It);
+	if (hasConst)
+	{
+		setConstReg(Id, static_cast<u16>(sVal | tVal));
+	}
+}
+
+__fi void mVUanalyzeIADDI(mV, int Is, int It, s32 imm)
+{
+	u16 base = 0;
+	const bool hasConst = mVUhasConstVI(mVU, Is, base);
+	mVUanalyzeIALU2(mVU, Is, It);
+	if (hasConst)
+	{
+		setConstReg(It, static_cast<u16>(base + static_cast<u16>(imm)));
+	}
+}
+
+__fi void mVUanalyzeISUBIU(mV, int Is, int It, s32 imm)
+{
+	u16 base = 0;
+	const bool hasConst = mVUhasConstVI(mVU, Is, base);
+	mVUanalyzeIALU2(mVU, Is, It);
+	if (hasConst)
+	{
+		setConstReg(It, static_cast<u16>(base - static_cast<u16>(imm)));
 	}
 }
 
@@ -304,22 +386,23 @@ __fi void mVUanalyzeMOVE(mV, int Fs, int Ft)
 
 __fi void mVUcaptureConstMemBase(mV, int xReg)
 {
-	// VI15 can vary between block entries while global const propagation is disabled.
-	if (!EmuConfig.Gamefixes.IbitHack && xReg > 0 && xReg < 15 && mVUconstReg[xReg].isValid)
+	u16 val = 0;
+	if (xReg > 0 && mVUhasConstVI(mVU, xReg, val))
 	{
 		mVUlow.hasConstMemBase = 1;
-		mVUlow.constMemBase = static_cast<u16>(mVUconstReg[xReg].regValue);
+		mVUlow.constMemBase = val;
 	}
 }
 
-__fi void mVUanalyzeLQ(mV, int Ft, int Is, bool writeIs)
+__fi void mVUanalyzeLQ(mV, int Ft, int Is, int step)
 {
+	u16 base = 0;
+	const bool hasConst = (Is > 0) && mVUhasConstVI(mVU, Is, base);
 	analyzeVIreg1(mVU, Is, mVUlow.VI_read[0]);
-	mVUcaptureConstMemBase(mVU, Is);
 	analyzeReg2(mVU, Ft, mVUlow.VF_write, 1);
 	if (!Ft)
 	{
-		if (writeIs && Is)
+		if (step && Is)
 		{
 			mVUlow.noWriteVF = 1;
 		}
@@ -328,9 +411,19 @@ __fi void mVUanalyzeLQ(mV, int Ft, int Is, bool writeIs)
 			mVUlow.isNOP = 1;
 		}
 	}
-	if (writeIs)
+	if (step)
 	{
 		analyzeVIreg2(mVU, Is, mVUlow.VI_write, 1);
+	}
+	if (hasConst)
+	{
+		const u16 nextVal = static_cast<u16>(base + step);
+		mVUlow.hasConstMemBase = 1;
+		mVUlow.constMemBase = (step < 0) ? nextVal : base;
+		if (step)
+		{
+			setConstReg(Is, nextVal);
+		}
 	}
 }
 
@@ -338,15 +431,26 @@ __fi void mVUanalyzeLQ(mV, int Ft, int Is, bool writeIs)
 // SQx - SQ/SQD/SQI Opcodes
 //------------------------------------------------------------------
 
-__fi void mVUanalyzeSQ(mV, int Fs, int It, bool writeIt)
+__fi void mVUanalyzeSQ(mV, int Fs, int It, int step)
 {
+	u16 base = 0;
+	const bool hasConst = (It > 0) && mVUhasConstVI(mVU, It, base);
 	mVUlow.isMemWrite = true;
 	analyzeReg1(mVU, Fs, mVUlow.VF_read[0]);
 	analyzeVIreg1(mVU, It, mVUlow.VI_read[0]);
-	mVUcaptureConstMemBase(mVU, It);
-	if (writeIt)
+	if (step)
 	{
 		analyzeVIreg2(mVU, It, mVUlow.VI_write, 1);
+	}
+	if (hasConst)
+	{
+		const u16 nextVal = static_cast<u16>(base + step);
+		mVUlow.hasConstMemBase = 1;
+		mVUlow.constMemBase = (step < 0) ? nextVal : base;
+		if (step)
+		{
+			setConstReg(It, nextVal);
+		}
 	}
 }
 

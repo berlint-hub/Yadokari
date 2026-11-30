@@ -950,7 +950,7 @@ mVUop(mVU_FSSET)
 
 mVUop(mVU_IADD)
 {
-	pass1 { mVUanalyzeIALU1(mVU, _Id_, _Is_, _It_); }
+	pass1 { mVUanalyzeIADD(mVU, _Id_, _Is_, _It_); }
 	pass2
 	{
 		if (_Is_ == 0 || _It_ == 0)
@@ -1108,7 +1108,7 @@ mVUop(mVU_IADDIU)
 
 mVUop(mVU_IAND)
 {
-	pass1 { mVUanalyzeIALU1(mVU, _Id_, _Is_, _It_); }
+	pass1 { mVUanalyzeIAND(mVU, _Id_, _Is_, _It_); }
 	pass2
 	{
 		const a64::Register& regT = mVU.regAlloc->allocGPR(_It_, -1);
@@ -1126,7 +1126,7 @@ mVUop(mVU_IAND)
 
 mVUop(mVU_IOR)
 {
-	pass1 { mVUanalyzeIALU1(mVU, _Id_, _Is_, _It_); }
+	pass1 { mVUanalyzeIOR(mVU, _Id_, _Is_, _It_); }
 	pass2
 	{
 		const a64::Register& regT = mVU.regAlloc->allocGPR(_It_, -1);
@@ -1144,7 +1144,7 @@ mVUop(mVU_IOR)
 
 mVUop(mVU_ISUB)
 {
-	pass1 { mVUanalyzeIALU1(mVU, _Id_, _Is_, _It_); }
+	pass1 { mVUanalyzeISUB(mVU, _Id_, _Is_, _It_); }
 	pass2
 	{
 		if (_It_ != _Is_)
@@ -1170,7 +1170,7 @@ mVUop(mVU_ISUB)
 
 mVUop(mVU_ISUBIU)
 {
-	pass1 { mVUanalyzeIALU2(mVU, _Is_, _It_); }
+	pass1 { mVUanalyzeISUBIU(mVU, _Is_, _It_, _Imm15_); }
 	pass2
 	{
 		const a64::Register& regS = mVU.regAlloc->allocGPR(_Is_, _It_, mVUlow.backupVI);
@@ -1335,6 +1335,7 @@ mVUop(mVU_ILW)
 			mVUlow.isNOP = true;
 
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
+		mVUcaptureConstMemBase(mVU, _Is_);
 		analyzeVIreg2(mVU, _It_, mVUlow.VI_write, 4);
 	}
 	pass2
@@ -1393,6 +1394,7 @@ mVUop(mVU_ILWR)
 			mVUlow.isNOP = true;
 
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
+		mVUcaptureConstMemBase(mVU, _Is_);
 		analyzeVIreg2(mVU, _It_, mVUlow.VI_write, 4);
 	}
 	pass2
@@ -1400,19 +1402,29 @@ mVUop(mVU_ILWR)
 //		void* ptr = mVU.regs().Mem + offsetSS;
 		if (_Is_)
 		{
-			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
-			mVUaddrFix (mVU, gprT1q);
+			const std::optional<a64::MemOperand> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, 0, offsetSS));
+			if (optaddr.has_value())
+			{
+				const a64::Register& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
+				armAsm->Ldrh(regT, optaddr.value());
+				mVU.regAlloc->clearNeeded(regT);
+			}
+			else
+			{
+				mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
+				mVUaddrFix (mVU, gprT1q);
 
-			const a64::Register& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-//			xMOVZX(regT, ptr16[xComplexAddress(gprT2q, ptr, gprT1q)]);
-            armAsm->Ldr(gprT2q, PTR_CPU(vuRegs[mVU.index].Mem));
-            if (offsetSS == 0) {
-                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, gprT1q));
-            } else {
-                armAsm->Add(gprT2q, gprT2q, gprT1q);
-                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, offsetSS));
-            }
-			mVU.regAlloc->clearNeeded(regT);
+				const a64::Register& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
+//				xMOVZX(regT, ptr16[xComplexAddress(gprT2q, ptr, gprT1q)]);
+                armAsm->Ldr(gprT2q, PTR_CPU(vuRegs[mVU.index].Mem));
+                if (offsetSS == 0) {
+                    armAsm->Ldrh(regT, a64::MemOperand(gprT2q, gprT1q));
+                } else {
+                    armAsm->Add(gprT2q, gprT2q, gprT1q);
+                    armAsm->Ldrh(regT, a64::MemOperand(gprT2q, offsetSS));
+                }
+				mVU.regAlloc->clearNeeded(regT);
+			}
 		}
 		else
 		{
@@ -1438,6 +1450,7 @@ mVUop(mVU_ISW)
 		mVUlow.isMemWrite = true;
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
 		analyzeVIreg1(mVU, _It_, mVUlow.VI_read[1]);
+		mVUcaptureConstMemBase(mVU, _Is_);
 	}
 	pass2
 	{
@@ -1512,11 +1525,14 @@ mVUop(mVU_ISWR)
 		mVUlow.isMemWrite = true;
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
 		analyzeVIreg1(mVU, _It_, mVUlow.VI_read[1]);
+		mVUcaptureConstMemBase(mVU, _Is_);
 	}
 	pass2
 	{
+		const std::optional<a64::MemOperand> optaddr =
+			(_Is_ != 0 && !EmuConfig.Gamefixes.IbitHack) ? mVUoptimizeConstantAddr(mVU, _Is_, 0, 0) : std::nullopt;
 		a64::Register is = a64::NoReg;
-		if (_Is_)
+		if (_Is_ && !optaddr.has_value())
 		{
 			mVU.regAlloc->moveVIToGPR(gprT1, _Is_);
 			mVUaddrFix(mVU, gprT1q);
@@ -1524,19 +1540,28 @@ mVUop(mVU_ISWR)
 		}
 		const a64::Register& regT = mVU.regAlloc->allocGPR(_It_, -1, false, true);
 
-		// VU memory base (+ is). VI0 must address VU memory too, not the VURegs struct.
-		armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
-		if (!is.IsNone())
-			armAsm->Add(REX, REX, is);
+		a64::MemOperand ptr;
+		if (optaddr.has_value())
+		{
+			ptr = optaddr.value();
+		}
+		else
+		{
+			// VU memory base (+ is). VI0 must address VU memory too, not the VURegs struct.
+			armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
+			if (!is.IsNone())
+				armAsm->Add(REX, REX, is);
+			ptr = a64::MemOperand(REX);
+		}
 
 		if (_X) // xMOV(ptr32[base + is], regT);
-			armAsm->Str(regT, a64::MemOperand(REX));
+			armAsm->Str(regT, ptr);
 		if (_Y) // xMOV(ptr32[base + is + 4], regT);
-			armAsm->Str(regT, a64::MemOperand(REX, 4));
+			armAsm->Str(regT, armOffsetMemOperand(ptr, 4));
 		if (_Z) // xMOV(ptr32[base + is + 8], regT);
-			armAsm->Str(regT, a64::MemOperand(REX, 8));
+			armAsm->Str(regT, armOffsetMemOperand(ptr, 8));
 		if (_W) // xMOV(ptr32[base + is + 12], regT);
-			armAsm->Str(regT, a64::MemOperand(REX, 12));
+			armAsm->Str(regT, armOffsetMemOperand(ptr, 12));
 		mVU.regAlloc->clearNeeded(regT);
 
 		mVU.profiler.EmitOp(opISWR);
@@ -1550,7 +1575,7 @@ mVUop(mVU_ISWR)
 
 mVUop(mVU_LQ)
 {
-	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, false); }
+	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, 0); }
 	pass2
 	{
 		const std::optional<a64::MemOperand> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, 0));
@@ -1596,9 +1621,23 @@ mVUop(mVU_LQ)
 
 mVUop(mVU_LQD)
 {
-	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, true); }
+	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, -1); }
 	pass2
 	{
+		const std::optional<a64::MemOperand> optaddr =
+			(!mVUlow.noWriteVF && _Is_ != 0 && !EmuConfig.Gamefixes.IbitHack) ? mVUoptimizeConstantAddr(mVU, _Is_, 0, 0) : std::nullopt;
+		if (optaddr.has_value())
+		{
+			const a64::Register& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
+			armAsm->Sub(regS, regS, 1);
+			mVU.regAlloc->clearNeeded(regS);
+			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
+			mVUloadReg(Ft, optaddr.value(), _X_Y_Z_W);
+			mVU.regAlloc->clearNeeded(Ft);
+			mVU.profiler.EmitOp(opLQD);
+			return;
+		}
+
 		void* ptr = mVU.regs().Mem;
 //		xAddressReg is = xEmptyReg;
         a64::Register is = a64::NoReg;
@@ -1645,9 +1684,23 @@ mVUop(mVU_LQD)
 
 mVUop(mVU_LQI)
 {
-	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, true); }
+	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, 1); }
 	pass2
 	{
+		const std::optional<a64::MemOperand> optaddr =
+			(!mVUlow.noWriteVF && _Is_ != 0 && !EmuConfig.Gamefixes.IbitHack) ? mVUoptimizeConstantAddr(mVU, _Is_, 0, 0) : std::nullopt;
+		if (optaddr.has_value())
+		{
+			const a64::Register& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
+			armAsm->Add(regS, regS, 1);
+			mVU.regAlloc->clearNeeded(regS);
+			const xmm& Ft = mVU.regAlloc->allocReg(-1, _Ft_, _X_Y_Z_W);
+			mVUloadReg(Ft, optaddr.value(), _X_Y_Z_W);
+			mVU.regAlloc->clearNeeded(Ft);
+			mVU.profiler.EmitOp(opLQI);
+			return;
+		}
+
 //		void* ptr = mVU.regs().Mem;
 //		xAddressReg is = xEmptyReg;
         a64::Register is = a64::NoReg;
@@ -1690,7 +1743,7 @@ mVUop(mVU_LQI)
 
 mVUop(mVU_SQ)
 {
-	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, false); }
+	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, 0); }
 	pass2
 	{
 		const std::optional<a64::MemOperand> optptr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _It_, _Imm11_, 0));
@@ -1736,9 +1789,23 @@ mVUop(mVU_SQ)
 
 mVUop(mVU_SQD)
 {
-	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, true); }
+	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, -1); }
 	pass2
 	{
+		const std::optional<a64::MemOperand> optptr =
+			(_It_ != 0 && !EmuConfig.Gamefixes.IbitHack) ? mVUoptimizeConstantAddr(mVU, _It_, 0, 0) : std::nullopt;
+		if (optptr.has_value())
+		{
+			const a64::Register& regT = mVU.regAlloc->allocGPR(_It_, _It_, mVUlow.backupVI);
+			armAsm->Sub(regT, regT, 1);
+			mVU.regAlloc->clearNeeded(regT);
+			const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
+			mVUsaveReg(Fs, optptr.value(), _X_Y_Z_W, 1);
+			mVU.regAlloc->clearNeeded(Fs);
+			mVU.profiler.EmitOp(opSQD);
+			return;
+		}
+
 		void* ptr = mVU.regs().Mem;
 //		xAddressReg it = xEmptyReg;
         a64::Register it = a64::NoReg;
@@ -1780,9 +1847,23 @@ mVUop(mVU_SQD)
 
 mVUop(mVU_SQI)
 {
-	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, true); }
+	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, 1); }
 	pass2
 	{
+		const std::optional<a64::MemOperand> optptr =
+			(_It_ != 0 && !EmuConfig.Gamefixes.IbitHack) ? mVUoptimizeConstantAddr(mVU, _It_, 0, 0) : std::nullopt;
+		if (optptr.has_value())
+		{
+			const a64::Register& regT = mVU.regAlloc->allocGPR(_It_, _It_, mVUlow.backupVI);
+			armAsm->Add(regT, regT, 1);
+			mVU.regAlloc->clearNeeded(regT);
+			const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _XYZW_PS ? -1 : 0, _X_Y_Z_W);
+			mVUsaveReg(Fs, optptr.value(), _X_Y_Z_W, 1);
+			mVU.regAlloc->clearNeeded(Fs);
+			mVU.profiler.EmitOp(opSQI);
+			return;
+		}
+
 //		void* ptr = mVU.regs().Mem;
 		if (_It_)
 		{

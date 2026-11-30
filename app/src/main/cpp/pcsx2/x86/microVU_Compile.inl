@@ -682,19 +682,18 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 	for (reg = 0; reg < mVU.regAlloc->getXmmCount(); ++reg)
 	{
 		const int vf = mVU.regAlloc->getRegVF(reg);
-		if (vf >= 0)
+		if (vf >= 0 && vf < 32)
 			vfs_loaded |= (1u << vf);
 	}
 
 	for (reg = 0; reg < mVU.regAlloc->getGPRCount(); ++reg)
 	{
 		const int vi = mVU.regAlloc->getRegVI(reg);
-		if (vi >= 0)
+		if (vi >= 0 && vi < 16)
 			vis_loaded |= (1u << vi);
 	}
 
 	const u32 orig_pc = iPC;
-	const u32 orig_code = mVU.code;
 	int free_regs = mVU.regAlloc->getFreeXmmCount();
 	int free_gprs = mVU.regAlloc->getFreeGPRCount();
 
@@ -719,46 +718,63 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 	};
 
 	auto canPreload = [&free_regs, &free_gprs]() {
-		return (free_regs >= REQUIRED_FREE_XMMS || free_gprs >= REQUIRED_FREE_GPRS);
+		return (free_regs > REQUIRED_FREE_XMMS || free_gprs > REQUIRED_FREE_GPRS);
 	};
 
+	const bool xgkick_hack = isVU1 && CHECK_XGKICKHACK;
     u32 x, i;
 	for (x = 0; x < endCount && canPreload(); ++x)
 	{
-		incPC(1);
-
 		const microOp* info = &mVUinfo;
-		if (info->doXGKICK)
+		incPC2(2);
+
+		if (info->doXGKICK || (xgkick_hack && (info->lOp.kickcycles || info->lOp.isKick)))
 			break;
 
 		for (i = 0; i < 2; ++i)
 		{
 			preloadVF(info->uOp.VF_read[i].reg);
-			preloadVF(info->lOp.VF_read[i].reg);
-			if (info->lOp.VI_read[i].used)
-				preloadVI(info->lOp.VI_read[i].reg);
+			if (!info->lOp.isNOP)
+			{
+				preloadVF(info->lOp.VF_read[i].reg);
+				const bool memRead = (i == 0) ? info->lOp.memReadIs : info->lOp.memReadIt;
+				if (info->lOp.VI_read[i].used && !memRead)
+					preloadVI(info->lOp.VI_read[i].reg);
+			}
 		}
 
 		const microVFreg& uvfr = info->uOp.VF_write;
-		if (uvfr.reg != 0 && (!uvfr.x || !uvfr.y || !uvfr.z || !uvfr.w))
+		if (uvfr.reg != 0)
 		{
-			// not writing entire vector
-			preloadVF(uvfr.reg);
+			if (!uvfr.x || !uvfr.y || !uvfr.z || !uvfr.w)
+				preloadVF(uvfr.reg); // not writing entire vector
+			else
+				vfs_loaded |= (1u << uvfr.reg);
 		}
 
-		const microVFreg& lvfr = info->lOp.VF_write;
-		if (lvfr.reg != 0 && (!lvfr.x || !lvfr.y || !lvfr.z || !lvfr.w))
+		if (!info->lOp.isNOP)
 		{
-			// not writing entire vector
-			preloadVF(lvfr.reg);
+			if (!info->lOp.noWriteVF)
+			{
+				const microVFreg& lvfr = info->lOp.VF_write;
+				if (lvfr.reg != 0)
+				{
+					if (!lvfr.x || !lvfr.y || !lvfr.z || !lvfr.w)
+						preloadVF(lvfr.reg); // not writing entire vector
+					else
+						vfs_loaded |= (1u << lvfr.reg);
+				}
+			}
+
+			if (info->lOp.VI_write.used && info->lOp.VI_write.reg != 0)
+				vis_loaded |= (1u << info->lOp.VI_write.reg);
 		}
 
-		if (info->lOp.branch)
+		if (info->isEOB || info->lOp.branch)
 			break;
 	}
 
 	iPC = orig_pc;
-	mVU.code = orig_code;
 }
 
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
@@ -961,7 +977,7 @@ void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 	mVUbranch = 0;
 	u32 x = 0;
 
-	mvuPreloadRegisters(mVU, endCount);
+	mvuPreloadRegisters(mVU, mVUcount);
 
 	for (; x < endCount; ++x)
 	{

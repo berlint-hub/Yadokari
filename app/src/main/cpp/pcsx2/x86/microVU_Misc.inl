@@ -76,7 +76,8 @@ void mVUsaveReg(const xmm& reg, const a64::MemOperand& ptr, int xyzw, bool modXY
 //			xEXTRACTPS(ptr32[ptr + 4], reg, 1);
 //			xEXTRACTPS(ptr32[ptr + 12], reg, 3);
             armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 4);
-            armAsm->St1(reg.V4S(), 1, a64::MemOperand(RXVIXLSCRATCH, 8, a64::PostIndex)); // Y
+            armAsm->St1(reg.V4S(), 1, a64::MemOperand(RXVIXLSCRATCH)); // Y
+            armAsm->Add(RXVIXLSCRATCH, RXVIXLSCRATCH, 8);
             armAsm->St1(reg.V4S(), 3, a64::MemOperand(RXVIXLSCRATCH)); // W
             break;
         case 6: // YZ
@@ -96,36 +97,36 @@ void mVUsaveReg(const xmm& reg, const a64::MemOperand& ptr, int xyzw, bool modXY
         case 9: // XW
 //			xMOVSS(ptr32[ptr], reg);
 //			xEXTRACTPS(ptr32[ptr + 12], reg, 3);
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 12);
             armAsm->Str(reg.S(), ptr); // X
+            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 12);
             armAsm->St1(reg.V4S(), 3, a64::MemOperand(RXVIXLSCRATCH)); // W
             break;
         case 10: // XZ
 //			xMOVSS(ptr32[ptr], reg);
 //			xEXTRACTPS(ptr32[ptr + 8], reg, 2);
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->Str(reg.S(), ptr); // X
+            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->St1(reg.V4S(), 2, a64::MemOperand(RXVIXLSCRATCH)); // Z
             break;
         case 11: // XZW
 //			xMOVSS(ptr32[ptr], reg);
 //			xMOVH.PS(ptr64[ptr + 8], reg);
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->Str(reg.S(), ptr); // X
+            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->St1(reg.V2D(), 1, a64::MemOperand(RXVIXLSCRATCH)); // ZW
             break;
         case 13: // XYW
 //			xMOVL.PS(ptr64[ptr], reg);
 //			xEXTRACTPS(ptr32[ptr + 12], reg, 3);
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 12);
             armAsm->Str(reg.D(), ptr);
+            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 12);
             armAsm->St1(reg.V4S(), 3, a64::MemOperand(RXVIXLSCRATCH));
             break;
         case 14: // XYZ
 //			xMOVL.PS(ptr64[ptr], reg);
 //			xEXTRACTPS(ptr32[ptr + 8], reg, 2);
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->Str(reg.D(), ptr);
+            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
             armAsm->St1(reg.V4S(), 2, a64::MemOperand(RXVIXLSCRATCH)); // Z
             break;
         case 4: // Y
@@ -422,9 +423,7 @@ __fi std::optional<a64::MemOperand> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 
 	if (!byteOffset)
 		return std::nullopt;
 	armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
-	if (*byteOffset)
-		armAsm->Add(REX, REX, *byteOffset);
-	return a64::MemOperand(REX);
+	return a64::MemOperand(REX, *byteOffset);
 }
 
 //------------------------------------------------------------------

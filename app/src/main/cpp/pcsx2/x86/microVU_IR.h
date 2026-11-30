@@ -127,7 +127,7 @@ struct microLowerOp
 	microVIreg VI_write;      // VI reg written to by this instruction
 	microVIreg VI_read[2];    // VI regs read by this instruction
 	microConstInfo constJump; // Constant Reg Info for JR/JARL instructions
-	u16 constMemBase;         // Constant VI base for LQ/SQ address specialization
+	u16 constMemBase;         // Constant VI base for VU memory address specialization
 	u8 hasConstMemBase;
 	u32  branch;     // Branch Type (0 = Not a Branch, 1 = B. 2 = BAL, 3~8 = Conditional Branches, 9 = JR, 10 = JALR)
 	u32  kickcycles; // Number of xgkick cycles accumulated by this instruction
@@ -491,7 +491,7 @@ public:
 
 		for (i = 0; i < gprTotal; ++i)
 		{
-			if (!gprMap[i].usable && (gprMap[i].VIreg < 0))
+			if (gprMap[i].usable && !gprMap[i].isNeeded && (gprMap[i].VIreg < 0))
 				count++;
 		}
 
