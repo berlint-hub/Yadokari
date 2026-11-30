@@ -70,12 +70,8 @@ void mVUDTendProgram(mV, microFlagCycles* mFC, int isEbit)
     }
 //	xMOVSS(ptr32[&mVU.regs().VI[REG_Q].UL], xmmPQ);
     armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_Q].UL));
-//	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-    armPSHUFD(xmmPQ, xmmPQ, 0xe1);
-//	xMOVSS(ptr32[&mVU.regs().pending_q], xmmPQ);
-    armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].pending_q));
-//	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-    armPSHUFD(xmmPQ, xmmPQ, 0xe1);
+    armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 1);
+    armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].pending_q));
 
     if (isVU1)
     {
@@ -83,16 +79,10 @@ void mVUDTendProgram(mV, microFlagCycles* mFC, int isEbit)
 //            xPSHUF.D(xmmPQ, xmmPQ, 0xb4); // Swap Pending/Active P
             armPSHUFD(xmmPQ, xmmPQ, 0xb4);
         }
-//		xPSHUF.D(xmmPQ, xmmPQ, 0xC6); // 3 0 1 2
-        armPSHUFD(xmmPQ, xmmPQ, 0xC6);
-//		xMOVSS(ptr32[&mVU.regs().VI[REG_P].UL], xmmPQ);
-        armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_P].UL));
-//		xPSHUF.D(xmmPQ, xmmPQ, 0x87); // 0 2 1 3
-        armPSHUFD(xmmPQ, xmmPQ, 0x87);
-//		xMOVSS(ptr32[&mVU.regs().pending_p], xmmPQ);
-        armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].pending_p));
-//		xPSHUF.D(xmmPQ, xmmPQ, 0x27); // 3 2 1 0
-        armPSHUFD(xmmPQ, xmmPQ, 0x27);
+        armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 2);
+        armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_P].UL));
+        armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 3);
+        armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].pending_p));
     }
 
     // Save MAC, Status and CLIP Flag Instances
@@ -128,25 +118,13 @@ void mVUDTendProgram(mV, microFlagCycles* mFC, int isEbit)
     }
     else // Flush flag instances
     {
-//		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_CLIP_FLAG].UL]);
-        armAsm->Ldr(xmmT1, PTR_CPU(vuRegs[mVU.index].VI[REG_CLIP_FLAG].UL));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_clipflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), gprT2);
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_clipflags));
 
-//		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_MAC_FLAG].UL]);
-        armAsm->Ldr(xmmT1, PTR_CPU(vuRegs[mVU.index].VI[REG_MAC_FLAG].UL));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_macflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), gprT1);
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_macflags));
 
-//		xMOVDZX(xmmT1, getFlagReg(fStatus));
-        armAsm->Fmov(xmmT1.S(), getFlagReg(fStatus));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_statusflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), getFlagReg(fStatus));
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_statusflags));
     }
 
@@ -236,12 +214,8 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
     }
 //	xMOVSS(ptr32[&mVU.regs().VI[REG_Q].UL], xmmPQ);
     armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_Q].UL));
-//	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-    armPSHUFD(xmmPQ, xmmPQ, 0xe1);
-//	xMOVSS(ptr32[&mVU.regs().pending_q], xmmPQ);
-    armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].pending_q));
-//	xPSHUF.D(xmmPQ, xmmPQ, 0xe1);
-    armPSHUFD(xmmPQ, xmmPQ, 0xe1);
+    armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 1);
+    armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].pending_q));
 
     if (isVU1)
     {
@@ -249,16 +223,10 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
 //            xPSHUF.D(xmmPQ, xmmPQ, 0xb4); // Swap Pending/Active P
             armPSHUFD(xmmPQ, xmmPQ, 0xb4);
         }
-//		xPSHUF.D(xmmPQ, xmmPQ, 0xC6); // 3 0 1 2
-        armPSHUFD(xmmPQ, xmmPQ, 0xC6);
-//		xMOVSS(ptr32[&mVU.regs().VI[REG_P].UL], xmmPQ);
-        armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_P].UL));
-//		xPSHUF.D(xmmPQ, xmmPQ, 0x87); // 0 2 1 3
-        armPSHUFD(xmmPQ, xmmPQ, 0x87);
-//		xMOVSS(ptr32[&mVU.regs().pending_p], xmmPQ);
-        armAsm->Str(xmmPQ.S(), PTR_CPU(vuRegs[mVU.index].pending_p));
-//		xPSHUF.D(xmmPQ, xmmPQ, 0x27); // 3 2 1 0
-        armPSHUFD(xmmPQ, xmmPQ, 0x27);
+        armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 2);
+        armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].VI[REG_P].UL));
+        armAsm->Dup(RQSCRATCH.S(), xmmPQ.V4S(), 3);
+        armAsm->Str(RQSCRATCH.S(), PTR_CPU(vuRegs[mVU.index].pending_p));
     }
 
     // Save MAC, Status and CLIP Flag Instances
@@ -294,25 +262,13 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
     }
     else // Flush flag instances
     {
-//		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_CLIP_FLAG].UL]);
-        armAsm->Ldr(xmmT1, PTR_CPU(vuRegs[mVU.index].VI[REG_CLIP_FLAG].UL));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_clipflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), gprT2);
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_clipflags));
 
-//		xMOVDZX(xmmT1, ptr32[&mVU.regs().VI[REG_MAC_FLAG].UL]);
-        armAsm->Ldr(xmmT1, PTR_CPU(vuRegs[mVU.index].VI[REG_MAC_FLAG].UL));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_macflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), gprT1);
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_macflags));
 
-//		xMOVDZX(xmmT1, getFlagReg(fStatus));
-        armAsm->Fmov(xmmT1.S(), getFlagReg(fStatus));
-//		xSHUF.PS(xmmT1, xmmT1, 0);
-        armSHUFPS(xmmT1, xmmT1, 0);
-//		xMOVAPS(ptr128[&mVU.regs().micro_statusflags], xmmT1);
+        armAsm->Dup(xmmT1.V4S(), getFlagReg(fStatus));
         armAsm->Str(xmmT1.Q(), PTR_CPU(vuRegs[mVU.index].micro_statusflags));
     }
 

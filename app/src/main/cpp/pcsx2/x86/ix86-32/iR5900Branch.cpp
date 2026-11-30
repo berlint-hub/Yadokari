@@ -109,24 +109,10 @@ static void recSetBranchL(int ltz, a64::Label *pj32Ptr)
 
 	if (regsxmm >= 0)
 	{
-//		xMOVMSKPS(eax, xRegisterSSE(regsxmm));
-        armMOVMSKPS(EAX, a64::QRegister(regsxmm));
-//		xTEST(al, 2);
-        armAsm->Tst(EAX, 2);
-
-		if (ltz) {
-//            j32Ptr[0] = JZ32(0);
-            armAsm->B(pj32Ptr, a64::Condition::eq);
-        }
-		else {
-//            j32Ptr[0] = JNZ32(0);
-            armAsm->B(pj32Ptr, a64::Condition::ne);
-        }
-
-		return;
+		armAsm->Fmov(RAX, a64::DRegister(regsxmm));
+		armAsm->Cmp(RAX, 0);
 	}
-
-	if (regs >= 0) {
+	else if (regs >= 0) {
 //        xCMP(xRegister64(regs), 0);
         armAsm->Cmp(a64::XRegister(regs), 0);
     }

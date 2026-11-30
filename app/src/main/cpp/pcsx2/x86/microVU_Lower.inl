@@ -30,7 +30,7 @@ static __fi void testNeg(mV, const xmm& xmmReg, const x32& gprTemp)
 //		xMOV(ptr32[&mVU.divFlag], divI);
         armStorePtr(divI, PTR_MVU(microVU[mVU.index].divFlag));
 //		xAND.PS(xmmReg, ptr128[mVUglob.absclip]);
-        armAsm->And(xmmReg.V16B(), xmmReg.V16B(), armLoadPtrV(PTR_CPU(mVUglob.absclip)).V16B());
+        armAsm->Bic(xmmReg.V4S(), 0x80, 24);
 //	skip.SetTarget();
     armBind(&skip);
 }
@@ -555,7 +555,7 @@ mVUop(mVU_ERSQRT)
 //		xPSHUF.D      (xmmPQ, xmmPQ, mVUinfo.writeP ? 0x27 : 0xC6); // Flip xmmPQ to get Valid P instance
         armPSHUFD(xmmPQ, xmmPQ, mVUinfo.writeP ? 0x27 : 0xC6);
 //		xAND.PS       (Fs, ptr128[mVUglob.absclip]);
-        armAsm->And(Fs.V16B(), Fs.V16B(), armLoadPtrV(PTR_CPU(mVUglob.absclip)).V16B());
+        armAsm->Bic(Fs.V4S(), 0x80, 24);
 //		xSQRT.SS      (xmmPQ, Fs);
 		armAsm->Fsqrt(RQSCRATCH.S(), Fs.S());
 		armAsm->Mov(xmmPQ.S(), 0, RQSCRATCH.S(), 0);
@@ -672,7 +672,7 @@ mVUop(mVU_ESQRT)
 //		xPSHUF.D(xmmPQ, xmmPQ, mVUinfo.writeP ? 0x27 : 0xC6); // Flip xmmPQ to get Valid P instance
         armPSHUFD(xmmPQ, xmmPQ, mVUinfo.writeP ? 0x27 : 0xC6);
 //		xAND.PS (Fs, ptr128[mVUglob.absclip]);
-        armAsm->And(Fs.V16B(), Fs.V16B(), armLoadPtrV(PTR_CPU(mVUglob.absclip)).V16B());
+        armAsm->Bic(Fs.V4S(), 0x80, 24);
 //		xSQRT.SS(xmmPQ, Fs);
 		armAsm->Fsqrt(RQSCRATCH.S(), Fs.S());
 		armAsm->Mov(xmmPQ.S(), 0, RQSCRATCH.S(), 0);
@@ -749,12 +749,8 @@ mVUop(mVU_FCEQ)
 	{
 		const a64::Register& dst = mVU.regAlloc->allocGPR(-1, 1, mVUlow.backupVI);
 		mVUallocCFLAGa(mVU, dst, cFLAG.read);
-//		xXOR(dst, _Imm24_);
-        armAsm->Eor(dst, dst, _Imm24_);
-//		xSUB(dst, 1);
-        armAsm->Sub(dst, dst, 1);
-//		xSHR(dst, 31);
-        armAsm->Lsr(dst, dst, 31);
+		armAsm->Cmp(dst, _Imm24_);
+		armAsm->Cset(dst, a64::eq);
 		mVU.regAlloc->clearNeeded(dst);
 		mVU.profiler.EmitOp(opFCEQ);
 	}
@@ -838,12 +834,8 @@ mVUop(mVU_FMEQ)
 	{
 		mVUallocMFLAGa(mVU, gprT1, mFLAG.read);
 		const a64::Register& regT = mVU.regAlloc->allocGPR(_Is_, _It_, mVUlow.backupVI);
-//		xXOR(regT, gprT1);
-        armAsm->Eor(regT, regT, gprT1);
-//		xSUB(regT, 1);
-        armAsm->Sub(regT, regT, 1);
-//		xSHR(regT, 31);
-        armAsm->Lsr(regT, regT, 31);
+		armAsm->Cmp(regT, gprT1);
+		armAsm->Cset(regT, a64::eq);
 		mVU.regAlloc->clearNeeded(regT);
 		mVU.profiler.EmitOp(opFMEQ);
 	}
@@ -910,34 +902,13 @@ mVUop(mVU_FSEQ)
 	pass1 { mVUanalyzeSflag(mVU, _It_); }
 	pass2
 	{
-		int imm = 0;
 		if (_Imm12_ & 0x0c30) DevCon.WriteLn(Color_Green, "mVU_FSEQ: Checking I/D/IS/DS Flags");
 		if (_Imm12_ & 0x030c) DevCon.WriteLn(Color_Green, "mVU_FSEQ: Checking U/O/US/OS Flags");
-		if (_Imm12_ & 0x0001) imm |= 0x0000f00; // Z
-		if (_Imm12_ & 0x0002) imm |= 0x000f000; // S
-		if (_Imm12_ & 0x0004) imm |= 0x0010000; // U
-		if (_Imm12_ & 0x0008) imm |= 0x0020000; // O
-		if (_Imm12_ & 0x0010) imm |= 0x0040000; // I
-		if (_Imm12_ & 0x0020) imm |= 0x0080000; // D
-		if (_Imm12_ & 0x0040) imm |= 0x000000f; // ZS
-		if (_Imm12_ & 0x0080) imm |= 0x00000f0; // SS
-		if (_Imm12_ & 0x0100) imm |= 0x0400000; // US
-		if (_Imm12_ & 0x0200) imm |= 0x0800000; // OS
-		if (_Imm12_ & 0x0400) imm |= 0x1000000; // IS
-		if (_Imm12_ & 0x0800) imm |= 0x2000000; // DS
 
 		const a64::Register& reg = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
-		mVUallocSFLAGa(reg, sFLAG.read);
-		setBitFSEQ(reg, 0x0f00); // Z  bit
-		setBitFSEQ(reg, 0xf000); // S  bit
-		setBitFSEQ(reg, 0x000f); // ZS bit
-		setBitFSEQ(reg, 0x00f0); // SS bit
-//		xXOR(reg, imm);
-        armAsm->Eor(reg, reg, imm);
-//		xSUB(reg, 1);
-        armAsm->Sub(reg, reg, 1);
-//		xSHR(reg, 31);
-        armAsm->Lsr(reg, reg, 31);
+		mVUallocSFLAGc(reg, gprT1, sFLAG.read);
+		armAsm->Cmp(reg, _Imm12_);
+		armAsm->Cset(reg, a64::eq);
 		mVU.regAlloc->clearNeeded(reg);
 		mVU.profiler.EmitOp(opFSEQ);
 	}
@@ -1401,9 +1372,12 @@ mVUop(mVU_ILW)
             armAsm->Ldrh(regT, optaddr.value());
         } else {
             armAsm->Ldr(gprT2q, PTR_CPU(vuRegs[mVU.index].Mem));
-            armAsm->Add(gprT2q, gprT2q, offsetSS);
-            armAsm->Add(gprT2q, gprT2q, gprT1q);
-            armAsm->Ldrh(regT, a64::MemOperand(gprT2q)); // test= mVU_ILW
+            if (offsetSS == 0) {
+                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, gprT1q));
+            } else {
+                armAsm->Add(gprT2q, gprT2q, gprT1q);
+                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, offsetSS));
+            }
         }
 		mVU.regAlloc->clearNeeded(regT);
 		mVU.profiler.EmitOp(opILW);
@@ -1432,9 +1406,12 @@ mVUop(mVU_ILWR)
 			const a64::Register& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
 //			xMOVZX(regT, ptr16[xComplexAddress(gprT2q, ptr, gprT1q)]);
             armAsm->Ldr(gprT2q, PTR_CPU(vuRegs[mVU.index].Mem));
-            armAsm->Add(gprT2q, gprT2q, offsetSS);
-            armAsm->Add(gprT2q, gprT2q, gprT1q);
-            armAsm->Ldrh(regT, a64::MemOperand(gprT2q));
+            if (offsetSS == 0) {
+                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, gprT1q));
+            } else {
+                armAsm->Add(gprT2q, gprT2q, gprT1q);
+                armAsm->Ldrh(regT, a64::MemOperand(gprT2q, offsetSS));
+            }
 			mVU.regAlloc->clearNeeded(regT);
 		}
 		else
@@ -1442,8 +1419,7 @@ mVUop(mVU_ILWR)
 			const a64::Register& regT = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
 //			xMOVZX(regT, ptr16[ptr]);
             armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
-            armAsm->Add(REX, REX, offsetSS);
-            armAsm->Ldrh(regT, a64::MemOperand(REX));
+            armAsm->Ldrh(regT, a64::MemOperand(REX, offsetSS));
 			mVU.regAlloc->clearNeeded(regT);
 		}
 		mVU.profiler.EmitOp(opILWR);
@@ -1510,20 +1486,17 @@ mVUop(mVU_ISW)
         
 //		if (_Y) xMOV(ptr32[ptr + 4], regT);
         if (_Y) {
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 4);
-            armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
+            armAsm->Str(regT, armOffsetMemOperand(ptr, 4));
         }
         
 //		if (_Z) xMOV(ptr32[ptr + 8], regT);
         if (_Z) {
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 8);
-            armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
+            armAsm->Str(regT, armOffsetMemOperand(ptr, 8));
         }
         
 //		if (_W) xMOV(ptr32[ptr + 12], regT);
         if (_W) {
-            armGetMemOperandInRegister(RXVIXLSCRATCH, ptr, 12);
-            armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
+            armAsm->Str(regT, armOffsetMemOperand(ptr, 12));
         }
         
 		mVU.regAlloc->clearNeeded(regT);
@@ -1555,25 +1528,15 @@ mVUop(mVU_ISWR)
 		armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
 		if (!is.IsNone())
 			armAsm->Add(REX, REX, is);
-		const a64::MemOperand base_is(REX);
 
 		if (_X) // xMOV(ptr32[base + is], regT);
-			armAsm->Str(regT, base_is);
+			armAsm->Str(regT, a64::MemOperand(REX));
 		if (_Y) // xMOV(ptr32[base + is + 4], regT);
-		{
-			armGetMemOperandInRegister(RXVIXLSCRATCH, base_is, 4);
-			armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
-		}
+			armAsm->Str(regT, a64::MemOperand(REX, 4));
 		if (_Z) // xMOV(ptr32[base + is + 8], regT);
-		{
-			armGetMemOperandInRegister(RXVIXLSCRATCH, base_is, 8);
-			armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
-		}
+			armAsm->Str(regT, a64::MemOperand(REX, 8));
 		if (_W) // xMOV(ptr32[base + is + 12], regT);
-		{
-			armGetMemOperandInRegister(RXVIXLSCRATCH, base_is, 12);
-			armAsm->Str(regT, a64::MemOperand(RXVIXLSCRATCH));
-		}
+			armAsm->Str(regT, a64::MemOperand(REX, 12));
 		mVU.regAlloc->clearNeeded(regT);
 
 		mVU.profiler.EmitOp(opISWR);

@@ -529,7 +529,7 @@ mVUop(mVU_ABS)
 			return;
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _Ft_, _X_Y_Z_W, !((_Fs_ == _Ft_) && (_X_Y_Z_W == 0xf)));
 //		xAND.PS(Fs, ptr128[mVUglob.absclip]);
-        armAsm->And(Fs.V16B(), Fs.V16B(), armLoadPtrV(PTR_CPU(mVUglob.absclip)).V16B());
+        armAsm->Bic(Fs.V4S(), 0x80, 24);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.profiler.EmitOp(opABS);
 	}
@@ -676,53 +676,36 @@ mVUop(mVU_CLIP)
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
 		const xmm& Ft = mVU.regAlloc->allocReg(_Ft_, 0, 0x1);
 		const xmm& t1 = mVU.regAlloc->allocReg();
-		const xmm& t2 = mVU.regAlloc->allocReg();
 
 		mVUunpack_xyzw(Ft, Ft, 0);
 		mVUallocCFLAGa(mVU, gprT1, cFLAG.lastWrite);
-//		xSHL(gprT1, 6);
-        armAsm->Lsl(gprT1, gprT1, 6);
 
-//		xMOVAPS  (t1, ptr128[mVUglob.exponent]);
-        armAsm->Ldr(t1, PTR_CPU(mVUglob.exponent));
-//		xPAND    (t1, Fs);
-        armAsm->And(t1.V16B(), t1.V16B(), Fs.V16B());
-//		xPXOR    (t2, t2);
-        armAsm->Eor(t2.V16B(), t2.V16B(), t2.V16B());
-//		xPCMP.EQD(t1, t2); // Denormal check
-        armAsm->Cmeq(t1.V4S(), t1.V4S(), t2.V4S());
-//		xPANDN   (t1, Fs); // If denormal, set to zero, which can't be greater than any nonnegative denormal in Ft
-        armAsm->Bic(t1.V16B(), Fs.V16B(), t1.V16B());
-//		xPAND    (Ft, ptr128[mVUglob.absclip]);
-        armAsm->And(Ft.V16B(), Ft.V16B(), armLoadPtrV(PTR_CPU(mVUglob.absclip)).V16B());
+		armAsm->Ldr(t1, PTR_CPU(mVUglob.exponent));
+		armAsm->And(t1.V16B(), t1.V16B(), Fs.V16B());
+		armAsm->Cmeq(t1.V4S(), t1.V4S(), 0); // Denormal check
+		armAsm->Bic(t1.V16B(), Fs.V16B(), t1.V16B()); // If denormal, set to zero, which can't be greater than any nonnegative denormal in Ft
+		armAsm->Bic(Ft.V4S(), 0x80, 24); // |Ft.w|
 
-//		xMOVAPS  (Fs, ptr128[mVUglob.signbit]);
-        armAsm->Ldr(Fs, PTR_CPU(mVUglob.signbit));
-//		xPXOR    (Fs, t1); // Negate
-        armAsm->Eor(Fs.V16B(), Fs.V16B(), t1.V16B());
-//		xPCMP.GTD(t1, Ft); // +w, +z, +y, +x
-        armAsm->Cmgt(t1.V4S(), t1.V4S(), Ft.V4S());
-//		xPCMP.GTD(Fs, Ft); // -w, -z, -y, -x
-        armAsm->Cmgt(Fs.V4S(), Fs.V4S(), Ft.V4S());
+		armAsm->Movi(Fs.V4S(), 0x80, a64::LSL, 24);
+		armAsm->Eor(Fs.V16B(), Fs.V16B(), t1.V16B()); // Negate
+		armAsm->Cmgt(t1.V4S(), t1.V4S(), Ft.V4S()); // +w, +z, +y, +x
+		armAsm->Cmgt(Fs.V4S(), Fs.V4S(), Ft.V4S()); // -w, -z, -y, -x
 
-//		xPBLEND.W (Fs, t1, 0x55); // Squish together
-        armPBLENDW(Fs, t1);
-//		xPACK.SSWB(Fs, Fs);       // Convert u16 to u8
-        armPACKSSWB(Fs, Fs);
-//		xPMOVMSKB (gprT2, Fs);    // Get bitmask
-        armPMOVMSKB(gprT2, Fs);
-//		xAND      (gprT2, 0x3f);  // Mask unused stuff
-        armAsm->And(gprT2, gprT2, 0x3f);
-//		xAND      (gprT1, 0xffffff);
-        armAsm->And(gprT1, gprT1, 0xffffff);
-//		xOR       (gprT1, gprT2);
-        armAsm->Orr(gprT1, gprT1, gprT2);
+		// Pack {+x, -x, +y, -y, +z, -z} into bits [0..5] of gprT2 without memory loads:
+		armAsm->Ushr(t1.V4S(), t1.V4S(), 31);
+		armAsm->Ushr(Fs.V4S(), Fs.V4S(), 31);
+		armAsm->Sli(t1.V4S(), Fs.V4S(), 1);
+		armAsm->Usra(t1.V2D(), t1.V2D(), 30);
+		armAsm->Xtn(t1.V2S(), t1.V2D());
+		armAsm->Usra(t1.D(), t1.D(), 28);
+		armAsm->Fmov(gprT2, t1.S());
+		armAsm->And(gprT2, gprT2, 0x3f);
+		armAsm->Bfi(gprT2, gprT1, 6, 18);
 
-		mVUallocCFLAGb(mVU, gprT1, cFLAG.write);
+		mVUallocCFLAGb(mVU, gprT2, cFLAG.write);
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.regAlloc->clearNeeded(Ft);
 		mVU.regAlloc->clearNeeded(t1);
-		mVU.regAlloc->clearNeeded(t2);
 		mVU.profiler.EmitOp(opCLIP);
 	}
 	pass3

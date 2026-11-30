@@ -39,44 +39,32 @@ REC_FUNC_DEL(DSRAV, _Rd_);
 
 #else
 
-static void recMoveTtoD(int info)
+static a64::Register getShiftSrcT32(int info)
 {
-    auto reg32 = a64::WRegister(EEREC_D);
-	if (info & PROCESS_EE_T) {
-//        xMOV(xRegister32(EEREC_D), xRegister32(EEREC_T));
-        armAsm->Mov(reg32, a64::WRegister(EEREC_T));
-    }
-	else {
-//        xMOV(xRegister32(EEREC_D), ptr32[&cpuRegs.GPR.r[_Rt_].UL[0]]);
-        armLoad(reg32, PTR_CPU(cpuRegs.GPR.r[_Rt_].UL[0]));
-    }
+	if (info & PROCESS_EE_T)
+		return a64::WRegister(EEREC_T);
+	return armLoad(PTR_CPU(cpuRegs.GPR.r[_Rt_].UL[0]));
 }
 
-static void recMoveTtoD64(int info)
+static a64::Register getShiftSrcT64(int info)
 {
-    auto reg64 = a64::XRegister(EEREC_D);
-	if (info & PROCESS_EE_T) {
-//        xMOV(xRegister64(EEREC_D), xRegister64(EEREC_T));
-        armAsm->Mov(reg64, a64::XRegister(EEREC_T));
-    }
-	else {
-//        xMOV(xRegister64(EEREC_D), ptr64[&cpuRegs.GPR.r[_Rt_].UD[0]]);
-        armLoad(reg64, PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0]));
-    }
+	if (info & PROCESS_EE_T)
+		return a64::XRegister(EEREC_T);
+	return armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0]));
 }
 
-static void recMoveSToRCX(int info)
+static a64::Register getShiftSrcS32(int info)
 {
-	// load full 64-bits for store->load forwarding, since we always store >=64.
-	if (info & PROCESS_EE_S) {
-//        xMOV(rcx, xRegister64(EEREC_S));
-        armAsm->Mov(RCX, a64::XRegister(EEREC_S));
-    }
-	else {
-//        xMOV(rcx, ptr64[&cpuRegs.GPR.r[_Rs_].UL[0]]);
-        armLoad(RCX, PTR_CPU(cpuRegs.GPR.r[_Rs_].UL[0]));
-    }
-//    armAsm->Uxth(RCX, RCX);
+	if (info & PROCESS_EE_S)
+		return a64::WRegister(EEREC_S);
+	return armLoad(PTR_CPU(cpuRegs.GPR.r[_Rs_].UL[0]));
+}
+
+static a64::Register getShiftSrcS64(int info)
+{
+	if (info & PROCESS_EE_S)
+		return a64::XRegister(EEREC_S);
+	return armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0]));
 }
 
 //// SLL
@@ -87,18 +75,20 @@ static void recSLL_const()
 
 static void recSLLs_(int info, int sa)
 {
-	// TODO: Use BMI
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD(info);
+	const a64::XRegister dst64(EEREC_D);
+	if (sa == 0)
+	{
+		if (info & PROCESS_EE_T)
+			armAsm->Sxtw(dst64, a64::WRegister(EEREC_T));
+		else
+			armLoadsw(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].SL[0]));
+		return;
+	}
 
-    auto reg32 = a64::WRegister(EEREC_D);
-	if (sa != 0) {
-//        xSHL(xRegister32(EEREC_D), sa);
-        armAsm->Lsl(reg32, reg32, sa);
-    }
-//	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
-    armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
+	const a64::XRegister src64(getShiftSrcT32(info).GetCode());
+	armAsm->Sbfiz(dst64, src64, sa, 32 - sa);
 }
 
 static void recSLL_(int info)
@@ -118,15 +108,19 @@ static void recSRLs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD(info);
+	if (sa == 0)
+	{
+		const a64::XRegister dst64(EEREC_D);
+		if (info & PROCESS_EE_T)
+			armAsm->Sxtw(dst64, a64::WRegister(EEREC_T));
+		else
+			armLoadsw(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].SL[0]));
+		return;
+	}
 
-    auto reg32 = a64::WRegister(EEREC_D);
-	if (sa != 0) {
-//        xSHR(xRegister32(EEREC_D), sa);
-        armAsm->Lsr(reg32, reg32, sa);
-    }
-//	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
-    armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
+	// For sa in [1, 31], bit 31 of the shifted 32-bit value is guaranteed 0, so 32-bit LSR's
+	// implicit zero-extension into Xd matches sign-extension without a trailing SXTW.
+	armAsm->Lsr(a64::WRegister(EEREC_D), getShiftSrcT32(info), sa);
 }
 
 static void recSRL_(int info)
@@ -146,15 +140,18 @@ static void recSRAs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD(info);
+	const a64::XRegister dst64(EEREC_D);
+	if (sa == 0)
+	{
+		if (info & PROCESS_EE_T)
+			armAsm->Sxtw(dst64, a64::WRegister(EEREC_T));
+		else
+			armLoadsw(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].SL[0]));
+		return;
+	}
 
-    auto reg32 = a64::WRegister(EEREC_D);
-	if (sa != 0) {
-//        xSAR(xRegister32(EEREC_D), sa);
-        armAsm->Asr(reg32, reg32, sa);
-    }
-//	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
-    armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
+	const a64::XRegister src64(getShiftSrcT32(info).GetCode());
+	armAsm->Sbfx(dst64, src64, sa, 32 - sa);
 }
 
 static void recSRA_(int info)
@@ -174,11 +171,16 @@ static void recDSLLs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD64(info);
-	if (sa != 0) {
-//        xSHL(xRegister64(EEREC_D), sa);
-        armAsm->Lsl(a64::XRegister(EEREC_D), a64::XRegister(EEREC_D), sa);
-    }
+	const a64::XRegister dst64(EEREC_D);
+	if (sa == 0)
+	{
+		if (info & PROCESS_EE_T)
+			armAsm->Mov(dst64, a64::XRegister(EEREC_T));
+		else
+			armLoad(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0]));
+		return;
+	}
+	armAsm->Lsl(dst64, getShiftSrcT64(info), sa);
 }
 
 static void recDSLL_(int info)
@@ -198,11 +200,16 @@ static void recDSRLs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD64(info);
-	if (sa != 0) {
-//        xSHR(xRegister64(EEREC_D), sa);
-        armAsm->Lsr(a64::XRegister(EEREC_D), a64::XRegister(EEREC_D), sa);
-    }
+	const a64::XRegister dst64(EEREC_D);
+	if (sa == 0)
+	{
+		if (info & PROCESS_EE_T)
+			armAsm->Mov(dst64, a64::XRegister(EEREC_T));
+		else
+			armLoad(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0]));
+		return;
+	}
+	armAsm->Lsr(dst64, getShiftSrcT64(info), sa);
 }
 
 static void recDSRL_(int info)
@@ -222,11 +229,16 @@ static void recDSRAs_(int info, int sa)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	recMoveTtoD64(info);
-	if (sa != 0) {
-//        xSAR(xRegister64(EEREC_D), sa);
-        armAsm->Asr(a64::XRegister(EEREC_D), a64::XRegister(EEREC_D), sa);
-    }
+	const a64::XRegister dst64(EEREC_D);
+	if (sa == 0)
+	{
+		if (info & PROCESS_EE_T)
+			armAsm->Mov(dst64, a64::XRegister(EEREC_T));
+		else
+			armLoad(dst64, PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0]));
+		return;
+	}
+	armAsm->Asr(dst64, getShiftSrcT64(info), sa);
 }
 
 static void recDSRA_(int info)
@@ -293,96 +305,103 @@ namespace
 static void recShiftV_constt(int info, const LogicalShift shift)
 {
 	pxAssert(_Rs_ != 0);
-	recMoveSToRCX(info);
 
-    auto reg32 = a64::WRegister(EEREC_D);
+	const a64::Register sreg = getShiftSrcS32(info);
+	const a64::Register reg32 = a64::WRegister(EEREC_D);
+	const a64::Register ctmp = sreg.Is(reg32) ? EAX : reg32;
 
-//	xMOV(xRegister32(EEREC_D), g_cpuConstRegs[_Rt_].UL[0]);
-    armAsm->Mov(reg32, g_cpuConstRegs[_Rt_].UL[0]);
-//	shift(xRegister32(EEREC_D), cl);
-    switch (shift) {
-        case LogicalShift::xSHL:
-            armAsm->Lsl(reg32, reg32, ECX);
-            break;
-        case LogicalShift::xSHR:
-            armAsm->Lsr(reg32, reg32, ECX);
-            break;
-        case LogicalShift::xSAR:
-            armAsm->Asr(reg32, reg32, ECX);
-            break;
-    }
-//	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
-    armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
+	armAsm->Mov(ctmp, g_cpuConstRegs[_Rt_].UL[0]);
+	switch (shift)
+	{
+		case LogicalShift::xSHL:
+			armAsm->Lsl(reg32, ctmp, sreg);
+			break;
+		case LogicalShift::xSHR:
+			armAsm->Lsr(reg32, ctmp, sreg);
+			break;
+		case LogicalShift::xSAR:
+			armAsm->Asr(reg32, ctmp, sreg);
+			break;
+	}
+	armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
 }
 
 static void recShiftV(int info, const LogicalShift shift)
 {
 	pxAssert(_Rs_ != 0);
 
-	recMoveSToRCX(info);
-	recMoveTtoD(info);
+	// Note: getShiftSrcS32 and getShiftSrcT32 cannot both use RAX because armLoad uses RAX, so if both S and T
+	// are in memory, load S directly into ECX before loading T into EAX.
+	a64::Register sreg_safe = ECX;
+	if (!(info & PROCESS_EE_S) && !(info & PROCESS_EE_T))
+		armLoad(ECX, PTR_CPU(cpuRegs.GPR.r[_Rs_].UL[0]));
+	else
+		sreg_safe = getShiftSrcS32(info);
+	const a64::Register treg = getShiftSrcT32(info);
+	const a64::Register reg32 = a64::WRegister(EEREC_D);
 
-    auto reg32 = a64::WRegister(EEREC_D);
-
-//	shift(xRegister32(EEREC_D), cl);
-    switch (shift) {
-        case LogicalShift::xSHL:
-            armAsm->Lsl(reg32, reg32, ECX);
-            break;
-        case LogicalShift::xSHR:
-            armAsm->Lsr(reg32, reg32, ECX);
-            break;
-        case LogicalShift::xSAR:
-            armAsm->Asr(reg32, reg32, ECX);
-            break;
-    }
-//	xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
-    armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
+	switch (shift)
+	{
+		case LogicalShift::xSHL:
+			armAsm->Lsl(reg32, treg, sreg_safe);
+			break;
+		case LogicalShift::xSHR:
+			armAsm->Lsr(reg32, treg, sreg_safe);
+			break;
+		case LogicalShift::xSAR:
+			armAsm->Asr(reg32, treg, sreg_safe);
+			break;
+	}
+	armAsm->Sxtw(a64::XRegister(EEREC_D), reg32);
 }
 
 static void recDShiftV_constt(int info, const LogicalShift shift)
 {
 	pxAssert(_Rs_ != 0);
-	recMoveSToRCX(info);
 
-    auto reg64 = a64::XRegister(EEREC_D);
+	const a64::Register sreg = getShiftSrcS64(info);
+	const a64::Register reg64 = a64::XRegister(EEREC_D);
+	const a64::Register ctmp = sreg.Is(reg64) ? RAX : reg64;
 
-//	xMOV64(xRegister64(EEREC_D), g_cpuConstRegs[_Rt_].SD[0]);
-    armAsm->Mov(reg64, g_cpuConstRegs[_Rt_].SD[0]);
-//	shift(xRegister64(EEREC_D), cl);
-    switch (shift) {
-        case LogicalShift::xSHL:
-            armAsm->Lsl(reg64, reg64, RCX);
-            break;
-        case LogicalShift::xSHR:
-            armAsm->Lsr(reg64, reg64, RCX);
-            break;
-        case LogicalShift::xSAR:
-            armAsm->Asr(reg64, reg64, RCX);
-            break;
-    }
+	armAsm->Mov(ctmp, g_cpuConstRegs[_Rt_].SD[0]);
+	switch (shift)
+	{
+		case LogicalShift::xSHL:
+			armAsm->Lsl(reg64, ctmp, sreg);
+			break;
+		case LogicalShift::xSHR:
+			armAsm->Lsr(reg64, ctmp, sreg);
+			break;
+		case LogicalShift::xSAR:
+			armAsm->Asr(reg64, ctmp, sreg);
+			break;
+	}
 }
 
 static void recDShiftV(int info, const LogicalShift shift)
 {
 	pxAssert(_Rs_ != 0);
-	recMoveSToRCX(info);
-	recMoveTtoD64(info);
 
-    auto reg64 = a64::XRegister(EEREC_D);
+	a64::Register sreg_safe = RCX;
+	if (!(info & PROCESS_EE_S) && !(info & PROCESS_EE_T))
+		armLoad(RCX, PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0]));
+	else
+		sreg_safe = getShiftSrcS64(info);
+	const a64::Register treg = getShiftSrcT64(info);
+	const a64::Register reg64 = a64::XRegister(EEREC_D);
 
-//	shift(xRegister64(EEREC_D), cl);
-    switch (shift) {
-        case LogicalShift::xSHL:
-            armAsm->Lsl(reg64, reg64, RCX);
-            break;
-        case LogicalShift::xSHR:
-            armAsm->Lsr(reg64, reg64, RCX);
-            break;
-        case LogicalShift::xSAR:
-            armAsm->Asr(reg64, reg64, RCX);
-            break;
-    }
+	switch (shift)
+	{
+		case LogicalShift::xSHL:
+			armAsm->Lsl(reg64, treg, sreg_safe);
+			break;
+		case LogicalShift::xSHR:
+			armAsm->Lsr(reg64, treg, sreg_safe);
+			break;
+		case LogicalShift::xSAR:
+			armAsm->Asr(reg64, treg, sreg_safe);
+			break;
+	}
 }
 
 //// SLLV

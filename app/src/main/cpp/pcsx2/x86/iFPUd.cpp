@@ -404,13 +404,16 @@ void SetMaxValue(int regd)
 void recABS_S_xmm(int info)
 {
 	EE::Profiler.EmitOp(eeOpcode::ABS_F);
-	GET_S(EEREC_D);
+	auto regED = a64::QRegister(EEREC_D);
+	if (info & PROCESS_EE_S)
+		armAsm->Fabs(regED.S(), a64::QRegister(EEREC_S).S());
+	else
+	{
+		armLoad(regED.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
+		armAsm->Fabs(regED.S(), regED.S());
+	}
 
 	CLEAR_OU_FLAGS;
-
-//	xAND.PS(xRegisterSSE(EEREC_D), ptr[s_const.pos]);
-    auto regED = a64::QRegister(EEREC_D);
-    armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.pos)).V16B());
 }
 
 FPURECOMPILE_CONSTCODE(ABS_S, XMMINFO_WRITED | XMMINFO_READS);
@@ -751,35 +754,16 @@ void recDIVhelper1(int regd, int regt) // Sets flags
     auto regD = a64::QRegister(regd);
     auto regT = a64::QRegister(regt);
 
-	const int t1reg = _allocTempXMMreg(XMMT_FPS);
-    auto regT1 = a64::QRegister(t1reg);
-
 //	xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagI | FPUflagD)); // Clear I and D flags
     armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 	//--- Check for divide by zero ---
-//	xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-    armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//	xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regt));
-    armAsm->Fcmeq(regT1.S(), regT1.S(), regT.S());
-//	xMOVMSKPS(eax, xRegisterSSE(t1reg));
-    armMOVMSKPS(EAX, regT1);
-//	xAND(eax, 1); //Check sign (if regt == zero, sign will be set)
-    armAsm->And(EAX, EAX, 1);
-//	ajmp32 = JZ32(0); //Skip if not set
-    armAsm->Cbz(EAX, &ajmp32);
+    armAsm->Fcmp(regT.S(), 0.0);
+    armAsm->B(&ajmp32, a64::Condition::ne);
 
 		//--- Check for 0/0 ---
-//		xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-        armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//		xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regd));
-        armAsm->Fcmeq(regT1.S(), regT1.S(), regD.S());
-//		xMOVMSKPS(eax, xRegisterSSE(t1reg));
-        armMOVMSKPS(EAX, regT1);
-//		xAND(eax, 1); //Check sign (if regd == zero, sign will be set)
-        armAsm->And(EAX, EAX, 1);
-//		pjmp1 = JZ8(0); //Skip if not set
-        armAsm->Cbz(EAX, &pjmp1);
+        armAsm->Fcmp(regD.S(), 0.0);
+        armAsm->B(&pjmp1, a64::Condition::ne);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags ( 0/0 )
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			pjmp2 = JMP8(0);
@@ -811,8 +795,6 @@ void recDIVhelper1(int regd, int regt) // Sets flags
 
 //	x86SetJ32(bjmp32);
     armBind(&bjmp32);
-
-	_freeXMMreg(t1reg);
 }
 
 void recDIVhelper2(int regd, int regt) // Doesn't sets flags
@@ -1108,12 +1090,16 @@ FPURECOMPILE_CONSTCODE(MULA_S, XMMINFO_WRITEACC | XMMINFO_READS | XMMINFO_READT)
 void recNEG_S_xmm(int info)
 {
 	EE::Profiler.EmitOp(eeOpcode::NEG_F);
-	GET_S(EEREC_D);
+	auto regED = a64::QRegister(EEREC_D);
+	if (info & PROCESS_EE_S)
+		armAsm->Fneg(regED.S(), a64::QRegister(EEREC_S).S());
+	else
+	{
+		armLoad(regED.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
+		armAsm->Fneg(regED.S(), regED.S());
+	}
 
 	CLEAR_OU_FLAGS;
-
-//	xXOR.PS(xRegisterSSE(EEREC_D), ptr[&s_const.neg[0]]);
-    armAsm->Eor(a64::QRegister(EEREC_D).V16B(), a64::QRegister(EEREC_D).V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.neg[0])).V16B());
 }
 
 FPURECOMPILE_CONSTCODE(NEG_S, XMMINFO_WRITED | XMMINFO_READS);
@@ -1174,24 +1160,20 @@ void recSQRT_S_xmm(int info)
         armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 		//--- Check for negative SQRT --- (sqrt(-0) = 0, unlike what the docs say)
-//		xMOVMSKPS(eax, xRegisterSSE(EEREC_D));
-        armMOVMSKPS(EAX, regED);
-//		xAND(eax, 1); //Check sign
-        armAsm->And(EAX, EAX, 1);
-//		u8* pjmp = JZ8(0); //Skip if none are
+        armAsm->Fmov(EAX, regED.S());
         a64::Label pjmp;
-        armAsm->Cbz(EAX, &pjmp);
+        armAsm->Tbz(EAX, 31, &pjmp);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			xAND.PS(xRegisterSSE(EEREC_D), ptr[&s_const.pos[0]]); // Make EEREC_D Positive
-            armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.pos[0])).V16B());
+            armAsm->Bic(regED.V4S(), 0x80, 24);
 //		x86SetJ8(pjmp);
         armBind(&pjmp);
 	}
 	else
 	{
 //		xAND.PS(xRegisterSSE(EEREC_D), ptr[&s_const.pos[0]]); // Make EEREC_D Positive
-        armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.pos[0])).V16B());
+        armAsm->Bic(regED.V4S(), 0x80, 24);
 	}
 
 
@@ -1219,9 +1201,6 @@ FPURECOMPILE_CONSTCODE(SQRT_S, XMMINFO_WRITED | XMMINFO_READT);
 //------------------------------------------------------------------
 void recRSQRThelper1(int regd, int regt) // Preforms the RSQRT function when regd <- Fs and regt <- Ft (Sets correct flags)
 {
-//	u8 *pjmp1, *pjmp2;
-//	u8 *qjmp1, *qjmp2;
-//	u32* pjmp32;
     a64::Label pjmp1, pjmp2;
     a64::Label qjmp1, qjmp2;
     a64::Label pjmp32;
@@ -1229,49 +1208,26 @@ void recRSQRThelper1(int regd, int regt) // Preforms the RSQRT function when reg
     auto regD = a64::QRegister(regd);
     auto regT = a64::QRegister(regt);
 
-	int t1reg = _allocTempXMMreg(XMMT_FPS);
-    auto regT1 = a64::QRegister(t1reg);
-
 //	xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagI | FPUflagD)); // Clear I and D flags
     armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 	//--- (first) Check for negative SQRT ---
-//	xMOVMSKPS(eax, xRegisterSSE(regt));
-    armMOVMSKPS(EAX, regT);
-//	xAND(eax, 1); //Check sign
-    armAsm->And(EAX, EAX, 1);
-//	pjmp2 = JZ8(0); //Skip if not set
-    armAsm->Cbz(EAX, &pjmp2);
+    armAsm->Fmov(EAX, regT.S());
+    armAsm->Tbz(EAX, 31, &pjmp2);
 //		xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags
         armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //		xAND.PS(xRegisterSSE(regt), ptr[&s_const.pos[0]]); // Make regt Positive
-        armAsm->And(regT.V16B(), regT.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.pos[0])).V16B());
+        armAsm->Bic(regT.V4S(), 0x80, 24);
 //	x86SetJ8(pjmp2);
     armBind(&pjmp2);
 
 	//--- Check for zero ---
-//	xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-    armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//	xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regt));
-    armAsm->Fcmeq(regT1.S(), regT1.S(), regT.S());
-//	xMOVMSKPS(eax, xRegisterSSE(t1reg));
-    armMOVMSKPS(EAX, regT1);
-//	xAND(eax, 1); //Check sign (if regt == zero, sign will be set)
-    armAsm->And(EAX, EAX, 1);
-//	pjmp1 = JZ8(0); //Skip if not set
-    armAsm->Cbz(EAX, &pjmp1);
+    armAsm->Fcmp(regT.S(), 0.0);
+    armAsm->B(&pjmp1, a64::Condition::ne);
 
 		//--- Check for 0/0 ---
-//		xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-        armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//		xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regd));
-        armAsm->Fcmeq(regT1.S(), regT1.S(), regD.S());
-//		xMOVMSKPS(eax, xRegisterSSE(t1reg));
-        armMOVMSKPS(EAX, regT1);
-//		xAND(eax, 1); //Check sign (if regd == zero, sign will be set)
-        armAsm->And(EAX, EAX, 1);
-//		qjmp1 = JZ8(0); //Skip if not set
-        armAsm->Cbz(EAX, &qjmp1);
+        armAsm->Fcmp(regD.S(), 0.0);
+        armAsm->B(&qjmp1, a64::Condition::ne);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags ( 0/0 )
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			qjmp2 = JMP8(0);
@@ -1299,8 +1255,6 @@ void recRSQRThelper1(int regd, int regt) // Preforms the RSQRT function when reg
 	ToPS2FPU(regd, false, regt, false);
 //	x86SetJ32(pjmp32);
     armBind(&pjmp32);
-
-	_freeXMMreg(t1reg);
 }
 
 void recRSQRThelper2(int regd, int regt) // Preforms the RSQRT function when regd <- Fs and regt <- Ft (Doesn't set flags)
@@ -1309,7 +1263,7 @@ void recRSQRThelper2(int regd, int regt) // Preforms the RSQRT function when reg
     auto regT = a64::QRegister(regt);
 
 //	xAND.PS(xRegisterSSE(regt), ptr[&s_const.pos[0]]); // Make regt Positive
-    armAsm->And(regT.V16B(), regT.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_const.pos[0])).V16B());
+    armAsm->Bic(regT.V4S(), 0x80, 24);
 
 	ToDouble(regt); ToDouble(regd);
 

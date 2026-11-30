@@ -66,11 +66,20 @@ static void recADDI_const(void)
 static void recADDI_(int info)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
-	recMoveStoT(info);
-//	xADD(xRegister32(EEREC_T), _Imm_);
-    armAsm->Add(a64::WRegister(EEREC_T), a64::WRegister(EEREC_T), _Imm_);
-//	xMOVSX(xRegister64(EEREC_T), xRegister32(EEREC_T));
-    armAsm->Sxtw(a64::XRegister(EEREC_T), a64::WRegister(EEREC_T));
+	const a64::XRegister dst64(EEREC_T);
+	if (_Imm_ == 0)
+	{
+		if (info & PROCESS_EE_S)
+			armAsm->Sxtw(dst64, a64::WRegister(EEREC_S));
+		else
+			armLoadsw(dst64, PTR_CPU(cpuRegs.GPR.r[_Rs_].SL[0]));
+		return;
+	}
+
+	const a64::WRegister dst32(EEREC_T);
+	const a64::Register src32 = (info & PROCESS_EE_S) ? a64::Register(a64::WRegister(EEREC_S)) : armLoad(PTR_CPU(cpuRegs.GPR.r[_Rs_].UL[0]));
+	armAsm->Add(dst32, src32, _Imm_);
+	armAsm->Sxtw(dst64, dst32);
 }
 
 EERECOMPILE_CODEX(eeRecompileCodeRC1, ADDI, XMMINFO_WRITET | XMMINFO_READS);
@@ -90,9 +99,13 @@ static void recDADDI_const()
 static void recDADDI_(int info)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
-	recMoveStoT64(info);
-//	xADD(xRegister64(EEREC_T), _Imm_);
-    armAsm->Add(a64::XRegister(EEREC_T), a64::XRegister(EEREC_T), _Imm_);
+	if (_Imm_ == 0)
+	{
+		recMoveStoT64(info);
+		return;
+	}
+	const a64::Register src64 = (info & PROCESS_EE_S) ? a64::Register(a64::XRegister(EEREC_S)) : armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0]));
+	armAsm->Add(a64::XRegister(EEREC_T), src64, _Imm_);
 }
 
 EERECOMPILE_CODEX(eeRecompileCodeRC1, DADDI, XMMINFO_WRITET | XMMINFO_READS | XMMINFO_64BITOP);
@@ -113,28 +126,12 @@ static void recSLTIU_(int info)
 {
 	pxAssert(!(info & PROCESS_EE_XMM));
 
-	// TODO(Stenzek): this can be made to suck less by turning Rs into a temp and reallocating Rt.
-	const a64::WRegister dreg((_Rt_ == _Rs_) ? _allocX86reg(X86TYPE_TEMP, 0, 0) : EEREC_T);
-//	xXOR(dreg, dreg);
-    armAsm->Eor(dreg, dreg, dreg);
+	if (info & PROCESS_EE_S)
+		armAsm->Cmp(a64::XRegister(EEREC_S), _Imm_);
+	else
+		armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), _Imm_);
 
-	if (info & PROCESS_EE_S) {
-//        xCMP(xRegister64(EEREC_S), _Imm_);
-        armAsm->Cmp(a64::XRegister(EEREC_S), _Imm_);
-    }
-	else {
-//        xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], _Imm_);
-        armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), _Imm_);
-    }
-
-//	xSETB(xRegister8(dreg));
-    armAsm->Cset(dreg, a64::Condition::cc);
-
-	if (dreg.GetCode() != EEREC_T)
-	{
-		std::swap(x86regs[dreg.GetCode()], x86regs[EEREC_T]);
-		_freeX86reg(EEREC_T);
-	}
+	armAsm->Cset(a64::WRegister(EEREC_T), a64::Condition::cc);
 }
 
 EERECOMPILE_CODEX(eeRecompileCodeRC1, SLTIU, XMMINFO_WRITET | XMMINFO_READS | XMMINFO_64BITOP | XMMINFO_NORENAME);
@@ -147,27 +144,14 @@ static void recSLTI_const()
 
 static void recSLTI_(int info)
 {
-	const a64::WRegister dreg((_Rt_ == _Rs_) ? _allocX86reg(X86TYPE_TEMP, 0, 0) : EEREC_T);
-//	xXOR(dreg, dreg);
-    armAsm->Eor(dreg, dreg, dreg);
+	pxAssert(!(info & PROCESS_EE_XMM));
 
-	if (info & PROCESS_EE_S) {
-//        xCMP(xRegister64(EEREC_S), _Imm_);
-        armAsm->Cmp(a64::XRegister(EEREC_S), _Imm_);
-    }
-	else {
-//        xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], _Imm_);
-        armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), _Imm_);
-    }
+	if (info & PROCESS_EE_S)
+		armAsm->Cmp(a64::XRegister(EEREC_S), _Imm_);
+	else
+		armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), _Imm_);
 
-//	xSETL(xRegister8(dreg));
-    armAsm->Cset(dreg, a64::Condition::lt);
-
-	if (dreg.GetCode() != EEREC_T)
-	{
-		std::swap(x86regs[dreg.GetCode()], x86regs[EEREC_T]);
-		_freeX86reg(EEREC_T);
-	}
+	armAsm->Cset(a64::WRegister(EEREC_T), a64::Condition::lt);
 }
 
 EERECOMPILE_CODEX(eeRecompileCodeRC1, SLTI, XMMINFO_WRITET | XMMINFO_READS | XMMINFO_64BITOP | XMMINFO_NORENAME);
@@ -190,44 +174,30 @@ enum class LogicalOp
 
 static void recLogicalOpI(int info, LogicalOp op)
 {
-//	xImpl_G1Logic bad{};
-//	const xImpl_G1Logic& xOP = op == LogicalOp::AND ? xAND : op == LogicalOp::OR ? xOR :
-//														 op == LogicalOp::XOR    ? xXOR :
-//                                                                                   bad;
-//	pxAssert(&xOP != &bad);
-
 	if (_ImmU_ != 0)
 	{
-		recMoveStoT64(info);
-//		xOP(xRegister64(EEREC_T), _ImmU_);
+		const a64::XRegister dst64(EEREC_T);
+		const a64::Register src64 = (info & PROCESS_EE_S) ? a64::Register(a64::XRegister(EEREC_S)) : armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0]));
 
-        auto reg64 = a64::XRegister(EEREC_T);
-
-        switch (op)
-        {
-            case LogicalOp::AND:
-                armAsm->And(reg64, reg64, _ImmU_);
-                break;
-            case LogicalOp::OR:
-                armAsm->Orr(reg64, reg64, _ImmU_);
-                break;
-            case LogicalOp::XOR:
-                armAsm->Eor(reg64, reg64, _ImmU_);
-                break;
-        }
+		switch (op)
+		{
+			case LogicalOp::AND:
+				armAsm->And(dst64, src64, _ImmU_);
+				break;
+			case LogicalOp::OR:
+				armAsm->Orr(dst64, src64, _ImmU_);
+				break;
+			case LogicalOp::XOR:
+				armAsm->Eor(dst64, src64, _ImmU_);
+				break;
+		}
 	}
 	else
 	{
 		if (op == LogicalOp::AND)
-		{
-//			xXOR(xRegister32(EEREC_T), xRegister32(EEREC_T));
-            auto reg32 = a64::WRegister(EEREC_T);
-            armAsm->Eor(reg32, reg32, reg32);
-		}
+			armAsm->Mov(a64::WRegister(EEREC_T), 0);
 		else
-		{
 			recMoveStoT64(info);
-		}
 	}
 }
 

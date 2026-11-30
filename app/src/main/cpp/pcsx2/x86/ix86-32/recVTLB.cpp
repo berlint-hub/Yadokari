@@ -162,9 +162,8 @@ namespace vtlb_private
 		}
 
 //		xMOV(eax, arg1regd);
-        armAsm->Mov(EAX, ECX);
 //		xSHR(eax, VTLB_PAGE_BITS);
-        armAsm->Lsr(EAX, EAX, VTLB_PAGE_BITS);
+        armAsm->Lsr(EAX, ECX, VTLB_PAGE_BITS);
 //		xMOV(rax, ptrNative[xComplexAddress(arg3reg, vtlbdata.vmap, rax * wordsize)]);
         armAsm->Ldr(RXVIXLSCRATCH, PTR_CPU(vtlbdata.vmap));
         armAsm->Ldr(RAX, a64::MemOperand(RXVIXLSCRATCH, RAX, a64::LSL, 3));

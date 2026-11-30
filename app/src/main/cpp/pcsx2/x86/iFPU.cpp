@@ -425,16 +425,12 @@ void recABS_S_xmm(int info)
     auto regED = a64::QRegister(EEREC_D);
 
 	if (info & PROCESS_EE_S) {
-//        xMOVSS(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_S));
-        armAsm->Mov(regED.S(), 0, a64::QRegister(EEREC_S).S(), 0);
+        armAsm->Fabs(regED.S(), a64::QRegister(EEREC_S).S());
     }
 	else {
-//        xMOVSSZX(xRegisterSSE(EEREC_D), ptr[&fpuRegs.fpr[_Fs_]]);
         armLoad(regED.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
+        armAsm->Fabs(regED.S(), regED.S());
     }
-
-//	xAND.PS(xRegisterSSE(EEREC_D), ptr[&s_pos[0]]);
-    armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_pos[0])).V16B());
 	//xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagO|FPUflagU)); // Clear O and U flags
 
 	if (CHECK_FPU_OVERFLOW) { // Only need to do positive clamp, since EEREC_D is positive
@@ -1318,43 +1314,22 @@ void recCVT_W()
 //------------------------------------------------------------------
 void recDIVhelper1(int regd, int regt) // Sets flags
 {
-//	u8 *pjmp1, *pjmp2;
-//	u32 *ajmp32, *bjmp32;
     a64::Label pjmp1, pjmp2;
     a64::Label ajmp32, bjmp32;
 
     auto regD = a64::QRegister(regd);
     auto regT = a64::QRegister(regt);
 
-	const int t1reg = _allocTempXMMreg(XMMT_FPS);
-    auto regT1 = a64::QRegister(t1reg);
-
 //	xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagI | FPUflagD)); // Clear I and D flags
     armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 	/*--- Check for divide by zero ---*/
-//	xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-    armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//	xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regt));
-    armAsm->Fcmeq(regT1.S(), regT1.S(), regT.S());
-//	xMOVMSKPS(eax, xRegisterSSE(t1reg));
-    armMOVMSKPS(EAX, regT1);
-//	xAND(eax, 1); //Check sign (if regt == zero, sign will be set)
-    armAsm->And(EAX, EAX, 1);
-//	ajmp32 = JZ32(0); //Skip if not set
-    armAsm->Cbz(EAX, &ajmp32);
+    armAsm->Fcmp(regT.S(), 0.0);
+    armAsm->B(&ajmp32, a64::Condition::ne);
 
 		/*--- Check for 0/0 ---*/
-//		xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-        armAsm->Eor(regT1.V16B(), regT1.V16B(), regT1.V16B());
-//		xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regd));
-        armAsm->Fcmeq(regT1.S(), regT1.S(), regD.S());
-//		xMOVMSKPS(eax, xRegisterSSE(t1reg));
-        armMOVMSKPS(EAX, regT1);
-//		xAND(eax, 1); //Check sign (if regd == zero, sign will be set)
-        armAsm->And(EAX, EAX, 1);
-//		pjmp1 = JZ8(0); //Skip if not set
-        armAsm->Cbz(EAX, &pjmp1);
+        armAsm->Fcmp(regD.S(), 0.0);
+        armAsm->B(&pjmp1, a64::Condition::ne);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags ( 0/0 )
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			pjmp2 = JMP8(0);
@@ -1388,8 +1363,6 @@ void recDIVhelper1(int regd, int regt) // Sets flags
 	ClampValues(regd);
 //	x86SetJ32(bjmp32);
     armBind(&bjmp32);
-
-	_freeXMMreg(t1reg);
 }
 
 void recDIVhelper2(int regd, int regt) // Doesn't sets flags
@@ -2077,17 +2050,14 @@ void recNEG_S_xmm(int info)
     auto regED = a64::QRegister(EEREC_D);
 
 	if (info & PROCESS_EE_S) {
-//        xMOVSS(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_S));
-        armAsm->Mov(regED.S(), 0, a64::QRegister(EEREC_S).S(), 0);
+        armAsm->Fneg(regED.S(), a64::QRegister(EEREC_S).S());
     }
 	else {
-//        xMOVSSZX(xRegisterSSE(EEREC_D), ptr[&fpuRegs.fpr[_Fs_]]);
         armLoad(regED.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
+        armAsm->Fneg(regED.S(), regED.S());
     }
 
 	//xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagO|FPUflagU)); // Clear O and U flags
-//	xXOR.PS(xRegisterSSE(EEREC_D), ptr[&s_neg[0]]);
-    armAsm->Eor(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_neg[0])).V16B());
 
 	// Always preserve sign. Using float clamping here would result in
 	// +inf to become +fMax instead of -fMax, which is definitely wrong.
@@ -2232,23 +2202,19 @@ void recSQRT_S_xmm(int info)
         armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 		/*--- Check for negative SQRT ---*/
-//		xMOVMSKPS(eax, xRegisterSSE(EEREC_D));
-        armMOVMSKPS(EAX, regED);
-//		xAND(eax, 1); //Check sign
-        armAsm->And(EAX, EAX, 1);
-//		u8* pjmp = JZ8(0); //Skip if none are
-        a64::Label pjmp;
-        armAsm->Cbz(EAX, &pjmp);
+		armAsm->Fmov(EAX, regED.S());
+		a64::Label pjmp;
+		armAsm->Tbz(EAX, 31, &pjmp);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			xAND.PS(xRegisterSSE(EEREC_D), ptr[&s_pos[0]]); // Make EEREC_D Positive
-            armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_pos[0])).V16B());
+            armAsm->Fabs(regED.S(), regED.S());
 //		x86SetJ8(pjmp);
         armBind(&pjmp);
 	}
 	else {
 //        xAND.PS(xRegisterSSE(EEREC_D), ptr[&s_pos[0]]); // Make EEREC_D Positive
-        armAsm->And(regED.V16B(), regED.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_pos[0])).V16B());
+        armAsm->Fabs(regED.S(), regED.S());
     }
 
 	if (CHECK_FPU_OVERFLOW) { // Only need to do positive clamp, since EEREC_D is positive
@@ -2275,9 +2241,6 @@ FPURECOMPILE_CONSTCODE(SQRT_S, XMMINFO_WRITED | XMMINFO_READT);
 //------------------------------------------------------------------
 void recRSQRThelper1(int regd, int t0reg) // Preforms the RSQRT function when regd <- Fs and t0reg <- Ft (Sets correct flags)
 {
-//	u8 *pjmp1, *pjmp2;
-//	u32 *pjmp32;
-//	u8 *qjmp1, *qjmp2;
     a64::Label pjmp1, pjmp2;
     a64::Label pjmp32;
     a64::Label qjmp1, qjmp2;
@@ -2285,47 +2248,25 @@ void recRSQRThelper1(int regd, int t0reg) // Preforms the RSQRT function when re
     auto regD = a64::QRegister(regd);
     auto regT0 = a64::QRegister(t0reg);
 
-	int t1reg = _allocTempXMMreg(XMMT_FPS);
-
 //	xAND(ptr32[&fpuRegs.fprc[31]], ~(FPUflagI | FPUflagD)); // Clear I and D flags
     armAnd(PTR_CPU(fpuRegs.fprc[31]), ~(FPUflagI | FPUflagD));
 
 	/*--- (first) Check for negative SQRT ---*/
-//	xMOVMSKPS(eax, xRegisterSSE(t0reg));
-    armMOVMSKPS(EAX, regT0);
-//	xAND(eax, 1); //Check sign
-    armAsm->And(EAX, EAX, 1);
-//	pjmp2 = JZ8(0); //Skip if not set
-    armAsm->Cbz(EAX, &pjmp2);
+    armAsm->Fmov(EAX, regT0.S());
+    armAsm->Tbz(EAX, 31, &pjmp2);
 //		xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags
         armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //		xAND.PS(xRegisterSSE(t0reg), ptr[&s_pos[0]]); // Make t0reg Positive
-        armAsm->And(regT0.V16B(), regT0.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_pos[0])).V16B()); // Make t0reg Positive
+        armAsm->Fabs(regT0.S(), regT0.S()); // Make t0reg Positive
 //	x86SetJ8(pjmp2);
     armBind(&pjmp2);
 
 	/*--- Check for zero ---*/
-//	xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-    armAsm->Eor(a64::QRegister(t1reg).V16B(), a64::QRegister(t1reg).V16B(), a64::QRegister(t1reg).V16B());
-//	xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(t0reg));
-    armAsm->Fcmeq(a64::QRegister(t1reg).S(), a64::QRegister(t1reg).S(), regT0.S());
-//	xMOVMSKPS(eax, xRegisterSSE(t1reg));
-    armMOVMSKPS(EAX, a64::QRegister(t1reg));
-//	xAND(eax, 1); //Check sign (if t0reg == zero, sign will be set)
-    armAsm->And(EAX, EAX, 1);
-//	pjmp1 = JZ8(0); //Skip if not set
-    armAsm->Cbz(EAX, &pjmp1);
+    armAsm->Fcmp(regT0.S(), 0.0);
+    armAsm->B(&pjmp1, a64::Condition::ne);
 		/*--- Check for 0/0 ---*/
-//		xXOR.PS(xRegisterSSE(t1reg), xRegisterSSE(t1reg));
-        armAsm->Eor(a64::QRegister(t1reg).V16B(), a64::QRegister(t1reg).V16B(), a64::QRegister(t1reg).V16B());
-//		xCMPEQ.SS(xRegisterSSE(t1reg), xRegisterSSE(regd));
-        armAsm->Fcmeq(a64::QRegister(t1reg).S(), a64::QRegister(t1reg).S(), regD.S());
-//		xMOVMSKPS(eax, xRegisterSSE(t1reg));
-        armMOVMSKPS(EAX, a64::QRegister(t1reg));
-//		xAND(eax, 1); //Check sign (if regd == zero, sign will be set)
-        armAsm->And(EAX, EAX, 1);
-//		qjmp1 = JZ8(0); //Skip if not set
-        armAsm->Cbz(EAX, &qjmp1);
+        armAsm->Fcmp(regD.S(), 0.0);
+        armAsm->B(&qjmp1, a64::Condition::ne);
 //			xOR(ptr32[&fpuRegs.fprc[31]], FPUflagI | FPUflagSI); // Set I and SI flags ( 0/0 )
             armOrr(PTR_CPU(fpuRegs.fprc[31]), FPUflagI | FPUflagSI);
 //			qjmp2 = JMP8(0);
@@ -2362,8 +2303,6 @@ void recRSQRThelper1(int regd, int t0reg) // Preforms the RSQRT function when re
 	ClampValues(regd);
 //	x86SetJ32(pjmp32);
     armBind(&pjmp32);
-
-	_freeXMMreg(t1reg);
 }
 
 void recRSQRThelper2(int regd, int t0reg) // Preforms the RSQRT function when regd <- Fs and t0reg <- Ft (Doesn't set flags)
@@ -2372,7 +2311,7 @@ void recRSQRThelper2(int regd, int t0reg) // Preforms the RSQRT function when re
     auto regT0 = a64::QRegister(t0reg);
 
 //	xAND.PS(xRegisterSSE(t0reg), ptr[&s_pos[0]]); // Make t0reg Positive
-    armAsm->And(regT0.V16B(), regT0.V16B(), armLoadPtrV(PTR_CPU(mVUss4.s_pos[0])).V16B());
+    armAsm->Fabs(regT0.S(), regT0.S());
 	if (CHECK_FPU_EXTRA_OVERFLOW)
 	{
 //		xMIN.SS(xRegisterSSE(t0reg), ptr[&g_maxvals[0]]); // Only need to do positive clamp, since t0reg is positive

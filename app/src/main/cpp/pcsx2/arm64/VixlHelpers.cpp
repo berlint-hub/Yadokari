@@ -1112,8 +1112,8 @@ void armSHUFPS(const a64::VRegister& dstreg, const a64::VRegister& srcreg, int p
     armAsm->Tbl(dstreg.V16B(), RQSCRATCH.V16B(), RQSCRATCH2.V16B(), RQSCRATCH3.V16B());
 }
 
-// dst[i] = src[(pIndex >> 2i) & 3]. Common patterns map to one or two permute instructions instead of
-// a table load + TBL.
+// dst[i] = src[(pIndex >> 2i) & 3]. Common patterns map to one to three pure NEON permute instructions
+// instead of a table load + TBL (which also preserves ClampTracker range state across OPMULA/OPMSUB/shuffleSS).
 void armPSHUFD(const a64::VRegister& dstreg, const a64::VRegister& srcreg, int pIndex)
 {
     pIndex &= 0xff;
@@ -1133,6 +1133,73 @@ void armPSHUFD(const a64::VRegister& dstreg, const a64::VRegister& srcreg, int p
         case 0x1B: // [3,2,1,0]
             armAsm->Rev64(dstreg.V4S(), srcreg.V4S());
             armAsm->Ext(dstreg.V16B(), dstreg.V16B(), dstreg.V16B(), 8);
+            return;
+        case 0xC6: // [2,1,0,3] (shuffleSS .z, P save)
+            armAsm->Rev64(dstreg.V4S(), srcreg.V4S());
+            armAsm->Ext(dstreg.V16B(), dstreg.V16B(), dstreg.V16B(), 12);
+            return;
+        case 0x6C: // [0,3,2,1]
+            armAsm->Rev64(dstreg.V4S(), srcreg.V4S());
+            armAsm->Ext(dstreg.V16B(), dstreg.V16B(), dstreg.V16B(), 4);
+            return;
+        case 0x78: // [0,2,3,1]
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 12);
+            armAsm->Uzp1(dstreg.V4S(), srcreg.V4S(), RQSCRATCH.V4S());
+            return;
+        case 0xE1: // [1,0,2,3] (shuffleSS .y, Q swap)
+            if (dstreg.Is(srcreg))
+            {
+                armAsm->Rev64(RQSCRATCH.V4S(), srcreg.V4S());
+                armAsm->Ins(dstreg.V2D(), 0, RQSCRATCH.V2D(), 0);
+            }
+            else
+            {
+                armAsm->Rev64(dstreg.V4S(), srcreg.V4S());
+                armAsm->Ins(dstreg.V2D(), 1, srcreg.V2D(), 1);
+            }
+            return;
+        case 0xB4: // [0,1,3,2] (P swap)
+            if (dstreg.Is(srcreg))
+            {
+                armAsm->Rev64(RQSCRATCH.V4S(), srcreg.V4S());
+                armAsm->Ins(dstreg.V2D(), 1, RQSCRATCH.V2D(), 1);
+            }
+            else
+            {
+                armAsm->Rev64(dstreg.V4S(), srcreg.V4S());
+                armAsm->Ins(dstreg.V2D(), 0, srcreg.V2D(), 0);
+            }
+            return;
+        case 0x27: // [3,1,2,0] (shuffleSS .w)
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 12);
+            if (!dstreg.Is(srcreg))
+                armAsm->Mov(dstreg.V16B(), srcreg.V16B());
+            armAsm->Ins(dstreg.V4S(), 0, RQSCRATCH.V4S(), 0);
+            armAsm->Ins(dstreg.V4S(), 3, RQSCRATCH.V4S(), 1);
+            return;
+        case 0xD2: // [2,0,1,3] (OPMULA / OPMSUB cross product)
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 4);
+            armAsm->Uzp2(dstreg.V4S(), RQSCRATCH.V4S(), srcreg.V4S());
+            return;
+        case 0xC9: // [1,2,0,3] (OPMULA / OPMSUB cross product)
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 4);
+            armAsm->Zip2(dstreg.V4S(), RQSCRATCH.V4S(), srcreg.V4S());
+            armAsm->Ins(dstreg.V4S(), 0, RQSCRATCH.V4S(), 0);
+            return;
+        case 0x87: // [3,1,0,2]
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 12);
+            armAsm->Uzp1(dstreg.V4S(), RQSCRATCH.V4S(), srcreg.V4S());
+            return;
+        case 0x2D: // [1,3,2,0]
+            armAsm->Ext(RQSCRATCH.V16B(), srcreg.V16B(), srcreg.V16B(), 4);
+            armAsm->Uzp2(dstreg.V4S(), srcreg.V4S(), RQSCRATCH.V4S());
+            return;
+        case 0xD8: // [0,2,1,3]
+            armAsm->Uzp1(RQSCRATCH.V4S(), srcreg.V4S(), srcreg.V4S());
+            if (!dstreg.Is(srcreg))
+                armAsm->Mov(dstreg.V16B(), srcreg.V16B());
+            armAsm->Ins(dstreg.V4S(), 2, dstreg.V4S(), 1);
+            armAsm->Ins(dstreg.V4S(), 1, RQSCRATCH.V4S(), 1);
             return;
         case 0x44: armAsm->Dup(dstreg.V2D(), srcreg.V2D(), 0); return; // [0,1,0,1]
         case 0xEE: armAsm->Dup(dstreg.V2D(), srcreg.V2D(), 1); return; // [2,3,2,3]

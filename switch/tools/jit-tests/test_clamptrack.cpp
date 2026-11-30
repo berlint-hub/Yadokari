@@ -29,7 +29,7 @@ static void EmitRandom(int n) {
 	armAsm->Ldr(a64::q28, a64::MemOperand(a64::x27, offsetof(CState, minvals)));
 	for (int k = 0; k < n; k++) {
 		const int d = rng() % 8, a = rng() % 8, b = rng() % 8;
-		switch (rng() % 22) {
+		switch (rng() % 34) {
 			case 0: case 1: case 2: Clamp(d, false); break;
 			case 3: Clamp(d, true); break;
 			case 4: armAsm->Fadd(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
@@ -50,6 +50,18 @@ static void EmitRandom(int n) {
 			case 19: armAsm->And(V(d).V16B(), V(a).V16B(), V(b).V16B()); break;
 			case 20: armAsm->Bic(V(d).V16B(), V(a).V16B(), V(b).V16B()); break;
 			case 21: armAsm->Eor(V(d).V16B(), V(a).V16B(), V(a).V16B()); break;
+			case 22: armAsm->Dup(V(d).V16B(), V(a).V16B(), rng() % 16); break; // byte DUP: must NOT claim clamped
+			case 23: armAsm->Ext(V(d).V16B(), V(a).V16B(), V(b).V16B(), rng() % 16); break;
+			case 24: armAsm->Rev64(V(d).V4S(), V(a).V4S()); break;
+			case 25: armAsm->Rev64(V(d).V8H(), V(a).V8H()); break;
+			case 26: armAsm->Uzp2(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
+			case 27: armAsm->Zip1(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
+			case 28: armAsm->Trn2(V(d).V8H(), V(a).V8H(), V(b).V8H()); break;
+			case 29: armAsm->Bic(V(d).V4S(), 0x80, 24); break;
+			case 30: armAsm->Bic(V(d).V4S(), 0x7f, 16); break; // non-sign BIC: must NOT claim clamped
+			case 31: armAsm->Movi(V(d).V4S(), 0); break;
+			case 32: armAsm->Fcmp(V(a).S(), 0.0); armAsm->Fmov(a64::WRegister(d), V(b).S()); break;
+			case 33: armAsm->Str(a64::WRegister(d), a64::MemOperand(a64::x28, offsetof(Io, wout) + 4 * (rng() % 4))); armAsm->Str(a64::QRegister(a), a64::MemOperand(a64::x28, offsetof(Io, vout) + 16 * a)); break;
 		}
 	}
 	Sync();
@@ -66,14 +78,22 @@ static bool TestRangePreservingPropagation() {
 		Clamp(1, false);
 		armAsm->Fabs(V(2).V4S(), V(1).V4S());
 		Clamp(2, false);
-		armAsm->And(V(3).V16B(), V(2).V16B(), V(4).V16B());
+		armAsm->Rev64(V(3).V4S(), V(2).V4S());
+		armAsm->Bic(V(3).V4S(), 0x80, 24);
 		Clamp(3, false);
-		armAsm->Bic(V(5).V16B(), V(3).V16B(), V(4).V16B());
+		armAsm->Ext(V(5).V16B(), V(3).V16B(), V(2).V16B(), 4);
+		armAsm->Uzp2(V(5).V4S(), V(5).V4S(), V(1).V4S());
 		Clamp(5, false);
 		armAsm->Eor(V(6).V16B(), V(7).V16B(), V(7).V16B());
 		Clamp(6, false);
-		armAsm->Mov(V(7).V16B(), V(3).V16B());
+		armAsm->Movi(V(7).V4S(), 0);
 		armAsm->Ins(V(7).V4S(), 1, V(5).V4S(), 2);
+		// Non-VReg writers and stores must NOT invalidate any clamped VRegs:
+		armAsm->Fcmp(V(0).S(), 0.0);
+		armAsm->Fmov(a64::w0, V(1).S());
+		armAsm->Umov(a64::w1, V(2).V4S(), 0);
+		armAsm->Str(a64::w0, a64::MemOperand(a64::x28, offsetof(Io, wout)));
+		armAsm->Str(a64::QRegister(3), a64::MemOperand(a64::x28, offsetof(Io, vout) + 16 * 3));
 		Clamp(7, false);
 	});
 	constexpr u32 expected_mask = 0xefu;
@@ -83,20 +103,23 @@ static bool TestRangePreservingPropagation() {
 	}
 	const u32 values[] = {0u, 0x80000000u, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0xffc00000u,
 		0x7f800001u, 0x7f7fffffu, 0xff7fffffu, 0x00000001u, 0x807fffffu};
-	for (u32 value : values) {
-		Io io = {};
-		for (u32 lane = 0; lane < 4; lane++) {
-			io.vin[0][lane] = value;
-			io.vin[4][lane] = 0xffffffffu;
-		}
-		j.run(io, *reinterpret_cast<State*>(&g_c));
-		for (u32 reg = 0; reg < 8; reg++) {
-			if (!(expected_mask & (1u << reg))) continue;
-			for (u32 lane = 0; lane < 4; lane++)
-				if (!InRange(io.vout[reg][lane], false)) {
-					std::printf("range-preserving operation produced out-of-range v%u lane %u = %08x\n", reg, lane, io.vout[reg][lane]);
-					return false;
-				}
+	for (bool fz : {false, true}) {
+		for (u32 value : values) {
+			Io io = {};
+			io.fpcr = fz ? ((1u << 24) | (1u << 25)) : 0;
+			for (u32 lane = 0; lane < 4; lane++) {
+				io.vin[0][lane] = value;
+				io.vin[4][lane] = 0xffffffffu;
+			}
+			j.run(io, *reinterpret_cast<State*>(&g_c));
+			for (u32 reg = 0; reg < 8; reg++) {
+				if (!(expected_mask & (1u << reg))) continue;
+				for (u32 lane = 0; lane < 4; lane++)
+					if (!InRange(io.vout[reg][lane], fz)) {
+						std::printf("range-preserving operation produced out-of-range v%u lane %u = %08x (fz=%d)\n", reg, lane, io.vout[reg][lane], (int)fz);
+						return false;
+					}
+			}
 		}
 	}
 	return true;

@@ -56,22 +56,23 @@ __fi void mVUallocSFLAGb(const x32& reg, int fInstance)
     armAsm->Mov(getFlagReg(fInstance), reg);
 }
 
-// Normalize Status Flag
+// Normalize Status Flag (branchless: avoids 4 conditional branches and 4 armCodegenBarrier resets)
 __ri void mVUallocSFLAGc(const x32& reg, const x32& regT, int fInstance)
 {
-//	xXOR(reg, reg);
-    armAsm->Eor(reg, reg, reg);
+	pxAssert(!reg.Is(regT));
 	mVUallocSFLAGa(regT, fInstance);
-	setBitSFLAG(reg, regT, 0x0f00, 0x0001); // Z  Bit
-	setBitSFLAG(reg, regT, 0xf000, 0x0002); // S  Bit
-	setBitSFLAG(reg, regT, 0x000f, 0x0040); // ZS Bit
-	setBitSFLAG(reg, regT, 0x00f0, 0x0080); // SS Bit
-//	xAND(regT, 0xffff0000); // DS/DI/OS/US/D/I/O/U Bits
-    armAsm->And(regT, regT, 0xffff0000);
-//	xSHR(regT, 14);
-    armAsm->Lsr(regT, regT, 14);
-//	xOR(reg, regT);
-    armAsm->Orr(reg, reg, regT);
+	// Extract DS/DI/OS/US/D/I/O/U bits: (regT & 0xffff0000u) >> 14
+	armAsm->Lsr(reg, regT, 16);
+	armAsm->Lsl(reg, reg, 2);
+	// Collapse each 4-bit nibble of regT[15:0] (ZS=0..3, SS=4..7, Z=8..11, S=12..15) into its LSB:
+	armAsm->Orr(regT, regT, a64::Operand(regT, a64::LSR, 2));
+	armAsm->Orr(regT, regT, a64::Operand(regT, a64::LSR, 1));
+	armAsm->And(regT, regT, 0x11111111);
+	// Pack {SS, ZS} into bits [1:0] and {S, Z} into bits [9:8]:
+	armAsm->Orr(regT, regT, a64::Operand(regT, a64::LSR, 3));
+	armAsm->Bfxil(reg, regT, 8, 2);
+	armAsm->And(regT, regT, 3);
+	armAsm->Orr(reg, reg, a64::Operand(regT, a64::LSL, 6));
 }
 
 // Denormalizes Status Flag; destroys tmp1/tmp2
