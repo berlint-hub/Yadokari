@@ -3,10 +3,17 @@
 
 #include "vixl/aarch64/macro-assembler-aarch64.h"
 #include "vixl/aarch64/disasm-aarch64.h"
+#if defined(VIXL_INCLUDE_SIMULATOR_AARCH64) && !defined(__aarch64__)
+#include "vixl/aarch64/simulator-aarch64.h"
+#if defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
+#endif
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <sys/mman.h>
@@ -88,11 +95,16 @@ struct Jit
 		armAsm = nullptr;
 
 		size = masm.GetSizeOfCodeGenerated();
+#if defined(VIXL_INCLUDE_SIMULATOR_AARCH64) && !defined(__aarch64__)
+		mem = std::malloc(size);
+		memcpy(mem, masm.GetBuffer()->GetStartAddress<const void*>(), size);
+#else
 		mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		memcpy(mem, masm.GetBuffer()->GetStartAddress<void*>(), size);
 		mprotect(mem, size, PROT_READ | PROT_EXEC);
 		__builtin___clear_cache((char*)mem, (char*)mem + size);
 		fn = reinterpret_cast<void (*)(Io*, State*)>(mem);
+#endif
 
 		if (print)
 		{
@@ -101,6 +113,30 @@ struct Jit
 			dis.DisassembleBuffer(p, insns * 4);
 		}
 	}
+#if defined(VIXL_INCLUDE_SIMULATOR_AARCH64) && !defined(__aarch64__)
+	~Jit() { std::free(mem); }
+	void run(Io& io, State& st) const
+	{
+		static thread_local a64::Decoder dec;
+		static thread_local a64::Simulator sim(&dec);
+		const u64 saved_fpcr = io.fpcr;
+#if defined(__SSE2__)
+		const unsigned int saved_mxcsr = _mm_getcsr();
+		if (saved_fpcr & (1u << 24))
+			_mm_setcsr(saved_mxcsr | 0x8040u); // FTZ | DAZ
+#endif
+		io.fpcr &= ~((1ull << 24) | (1ull << 25));
+		sim.WriteLr(a64::Simulator::kEndOfSimAddress);
+		sim.WriteXRegister(0, reinterpret_cast<uintptr_t>(&io));
+		sim.WriteXRegister(1, reinterpret_cast<uintptr_t>(&st));
+		sim.RunFrom(reinterpret_cast<const a64::Instruction*>(mem));
+		io.fpcr = saved_fpcr;
+#if defined(__SSE2__)
+		_mm_setcsr(saved_mxcsr);
+#endif
+	}
+#else
 	~Jit() { munmap(mem, size); }
 	void run(Io& io, State& st) const { fn(&io, &st); }
+#endif
 };

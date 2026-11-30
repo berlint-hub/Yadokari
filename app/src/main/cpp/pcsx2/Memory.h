@@ -129,6 +129,10 @@ namespace SysMemory
 	__fi static u8* GetEERecEnd() { return GetCodePtr(HostMemoryMap::EErecOffset + HostMemoryMap::EErecSize); }
 	__fi static u8* GetIOPRec() { return GetCodePtr(HostMemoryMap::IOPrecOffset); }
 	__fi static u8* GetIOPRecEnd() { return GetCodePtr(HostMemoryMap::IOPrecOffset + HostMemoryMap::IOPrecSize); }
+	__fi static u8* GetVIF0Rec() { return GetCodePtr(HostMemoryMap::VIF0recOffset); }
+	__fi static u8* GetVIF0RecEnd() { return GetCodePtr(HostMemoryMap::VIF0recOffset + HostMemoryMap::VIF0recSize); }
+	__fi static u8* GetVIF1Rec() { return GetCodePtr(HostMemoryMap::VIF1recOffset); }
+	__fi static u8* GetVIF1RecEnd() { return GetCodePtr(HostMemoryMap::VIF1recOffset + HostMemoryMap::VIF1recSize); }
 	__fi static u8* GetVU0Rec() { return GetCodePtr(HostMemoryMap::mVU0recOffset); }
 	__fi static u8* GetVU0RecEnd() { return GetCodePtr(HostMemoryMap::mVU0recOffset + HostMemoryMap::mVU0recSize); }
 	__fi static u8* GetVU1Rec() { return GetCodePtr(HostMemoryMap::mVU1recOffset); }

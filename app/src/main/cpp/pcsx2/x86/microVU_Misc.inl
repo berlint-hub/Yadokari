@@ -57,6 +57,17 @@ void mVUloadReg(const xmm& reg, const a64::MemOperand& ptr, int xyzw)
     }
 }
 
+void mVUloadRegIndexed(const xmm& reg, const a64::Register& base, const a64::Register& index, int xyzw)
+{
+    if (xyzw != 4 && xyzw != 2 && xyzw != 1)
+    {
+        mVUloadReg(reg, a64::MemOperand(base, index), xyzw);
+        return;
+    }
+    armAsm->Add(base, base, index);
+    mVUloadReg(reg, a64::MemOperand(base), xyzw);
+}
+
 void mVUloadIreg(const xmm& reg, int xyzw, VURegs* vuRegs)
 {
 //	xMOVSSZX(reg, ptr32[&vuRegs->VI[REG_I].UL]);
@@ -165,6 +176,17 @@ void mVUsaveReg(const xmm& reg, const a64::MemOperand& ptr, int xyzw, bool modXY
             armAsm->Str(reg.Q(), ptr);
             break;
     }
+}
+
+void mVUsaveRegIndexed(const xmm& reg, const a64::Register& base, const a64::Register& index, int xyzw, bool modXYZW)
+{
+    if (xyzw == 15 || xyzw == 12 || xyzw == 8)
+    {
+        mVUsaveReg(reg, a64::MemOperand(base, index), xyzw, modXYZW);
+        return;
+    }
+    armAsm->Add(base, base, index);
+    mVUsaveReg(reg, a64::MemOperand(base), xyzw, modXYZW);
 }
 
 // Modifies the Source Reg! (ToDo: Optimize modXYZW = 1 cases)
@@ -354,29 +376,33 @@ static void mVUwaitMTVU()
 	vu1Thread.WaitVU();
 }
 
-// Transforms the Address in gprReg to valid VU0/VU1 Address
-__fi void mVUaddrFix(mV, const a64::Register& gprReg)
+// Transforms the Address in srcReg (only bits 0..10 are read) into a valid VU0/VU1 byte offset in gprReg.
+__fi void mVUaddrFix(mV, const a64::Register& gprReg, const a64::Register& srcReg)
 {
     auto reg32 = gprReg.W();
+    auto src32 = srcReg.W();
 	if (isVU1)
 	{
 //		xAND(xRegister32(gprReg.Id), 0x3ff); // wrap around
 //		xSHL(xRegister32(gprReg.Id), 4);
-        armAsm->Ubfiz(reg32, reg32, 4, 10); // (addr & 0x3ff) << 4
+        armAsm->Ubfiz(reg32, src32, 4, 10); // (addr & 0x3ff) << 4
 	}
 	else
 	{
 //		xTEST(xRegister32(gprReg.Id), 0x400);
 //		xForwardJNZ8 jmpA; // if addr & 0x4000, reads VU1's VF regs and VI regs
         a64::Label jmpA, jmpB;
-        armAsm->Tbnz(reg32, 10, &jmpA);
+        armAsm->Tbnz(src32, 10, &jmpA);
 //			xAND(xRegister32(gprReg.Id), 0xff); // if !(addr & 0x4000), wrap around
 //			xSHL(gprReg, 4);
-            armAsm->Ubfiz(reg32, reg32, 4, 8); // (addr & 0xff) << 4
+            armAsm->Ubfiz(reg32, src32, 4, 8); // (addr & 0xff) << 4
 //			xForwardJump32 jmpB;
             armAsm->B(&jmpB);
 //		jmpA.SetTarget();
         armBind(&jmpA);
+            // Mask into reg32 before waitMTVU so src32 does not need to survive the call.
+//			xAND(xRegister32(gprReg.Id), 0x3f); // ToDo: theres a potential problem if VU0 overrides VU1's VF0/VI0 regs!
+            armAsm->And(reg32, src32, 0x3f);
 			if (THREAD_VU1)
 			{
 #if 0
@@ -392,8 +418,6 @@ __fi void mVUaddrFix(mV, const a64::Register& gprReg)
 //				xFastCall((void*)mVU.waitMTVU);
                 armEmitCall(reinterpret_cast<void*>(mVU.waitMTVU));
 			}
-//			xAND(xRegister32(gprReg.Id), 0x3f); // ToDo: theres a potential problem if VU0 overrides VU1's VF0/VI0 regs!
-            armAsm->And(reg32, reg32, 0x3f);
 
 //			xADD(gprReg, (u128*)VU1.VF - (u128*)VU0.Mem);
             const s64 vu1RegDisp =
@@ -406,6 +430,11 @@ __fi void mVUaddrFix(mV, const a64::Register& gprReg)
 //		jmpB.SetTarget();
         armBind(&jmpB);
 	}
+}
+
+__fi void mVUaddrFix(mV, const a64::Register& gprReg)
+{
+	mVUaddrFix(mVU, gprReg, gprReg.W());
 }
 
 __fi std::optional<a64::MemOperand> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 offset, s32 offsetSS_)
@@ -446,96 +475,34 @@ __fi std::optional<a64::MemOperand> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 
 // Warning: Modifies t1 and t2
 void MIN_MAX_PS(microVU& mVU, const xmm& to, const xmm& from, const xmm& t1in, const xmm& t2in, bool min)
 {
-	// Codegen scratch instead of allocating two VF temporaries (which can spill cached VF regs).
-	// to/from always come from the register allocator, so they never alias q29/q30.
+	if (to.Is(from))
+		return;
+
+	// PS2 VU MAX/MINI matches VUops.cpp fp_max/fp_min:
+	//   fp_max(a, b) = ((s32)a < 0 && (s32)b < 0) ? smin(a, b) : smax(a, b)
+	//   fp_min(a, b) = ((s32)a < 0 && (s32)b < 0) ? smax(a, b) : smin(a, b)
+	// Since ((s32)a < 0 && (s32)b < 0) iff smax(a, b) < 0, four integer NEON ops suffice
+	// across all 2^32 bit patterns (including +/-0.0f, denormals, and exp=255 PS2 floats).
 	const xmm t1 = t1in.IsNone() ? RQSCRATCH3 : t1in;
 	const xmm t2 = t2in.IsNone() ? RQSCRATCH : t2in;
-
-    if (0) // use double comparison
-    {
-        // ZW
-//		xPSHUF.D(t1, to, 0xfa); 1234 => 3344
-        armPSHUFD(t1, to, 0xfa);
-//		xPAND   (t1, ptr128[sseMasks.MIN_MAX_1]);
-        armAsm->And(t1.V16B(), t1.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_1)).V16B());
-//		xPOR    (t1, ptr128[sseMasks.MIN_MAX_2]);
-        armAsm->Orr(t1.V16B(), t1.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_2)).V16B());
-//		xPSHUF.D(t2, from, 0xfa); 1234 => 3344
-        armPSHUFD(t2, from, 0xfa);
-//		xPAND   (t2, ptr128[sseMasks.MIN_MAX_1]);
-        armAsm->And(t2.V16B(), t2.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_1)).V16B());
-//		xPOR    (t2, ptr128[sseMasks.MIN_MAX_2]);
-        armAsm->Orr(t2.V16B(), t2.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_2)).V16B());
-//		if (min) xMIN.PD(t1, t2);
-        if (min) armAsm->Fminnm(t1.V2D(), t1.V2D(), t2.V2D());
-//		else     xMAX.PD(t1, t2);
-        else     armAsm->Fmaxnm(t1.V2D(), t1.V2D(), t2.V2D());
-
-        // XY
-//		xPSHUF.D(t2, from, 0x50); 1234 => 1122
-        armPSHUFD(t2, from, 0x50);
-//		xPAND   (t2, ptr128[sseMasks.MIN_MAX_1]);
-        armAsm->And(t2.V16B(), t2.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_1)).V16B());
-//		xPOR    (t2, ptr128[sseMasks.MIN_MAX_2]);
-        armAsm->Orr(t2.V16B(), t2.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_2)).V16B());
-//		xPSHUF.D(to, to, 0x50); 1234 => 1122
-        armPSHUFD(to, to, 0x50);
-//		xPAND   (to, ptr128[sseMasks.MIN_MAX_1]);
-        armAsm->And(to.V16B(), to.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_1)).V16B());
-//		xPOR    (to, ptr128[sseMasks.MIN_MAX_2]);
-        armAsm->Orr(to.V16B(), to.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_2)).V16B());
-//		if (min) xMIN.PD(to, t2);
-//		else     xMAX.PD(to, t2);
-        if (min) armAsm->Fminnm(to.V2D(), to.V2D(), t2.V2D());
-        else     armAsm->Fmaxnm(to.V2D(), to.V2D(), t2.V2D());
-
-//		xSHUF.PS(to, t1, 0x88);
-        armSHUFPS(to, t1, 0x88);
-    }
-    else // use integer comparison
-    {
-        const xmm& c1 = min ? t2 : t1;
-        const xmm& c2 = min ? t1 : t2;
-
-        // Map the float bit patterns to integers with the same ordering:
-        // t = ((x >> 31) >>> 1) ^ x  (flips the magnitude bits of negative values)
-//		xMOVAPS(t1, to); xPSRAD(t1, 31); xPSRLD(t1, 1); xPXOR(t1, to);
-        armAsm->Sshr(t1.V4S(), to.V4S(), 31);
-        armAsm->Ushr(t1.V4S(), t1.V4S(), 1);
-        armAsm->Eor(t1.V16B(), t1.V16B(), to.V16B());
-
-//		xMOVAPS(t2, from); xPSRAD(t2, 31); xPSRLD(t2, 1); xPXOR(t2, from);
-        armAsm->Sshr(t2.V4S(), from.V4S(), 31);
-        armAsm->Ushr(t2.V4S(), t2.V4S(), 1);
-        armAsm->Eor(t2.V16B(), t2.V16B(), from.V16B());
-
-        // at this point all comparisons are signed
-//		xPCMP.GTD(c1, c2); xPAND(to, c1); xPANDN(c1, from); xPOR(to, c1);
-        armAsm->Cmgt(c1.V4S(), c1.V4S(), c2.V4S());
-        // to = c1 ? to : from. One BIF instead of AND/BIC/ORR, which also keeps MIN/MAX(x, x) == x when
-        // to and from are the same register (the AND used to clear it before it was read as from).
-        armAsm->Bif(to.V16B(), from.V16B(), c1.V16B());
-    }
-    // t1/t2 are either the caller's temporaries or codegen scratch: nothing to free.
+	armAsm->Smax(t1.V4S(), to.V4S(), from.V4S());
+	armAsm->Smin(t2.V4S(), to.V4S(), from.V4S());
+	armAsm->Cmlt(to.V4S(), t1.V4S(), 0);
+	armAsm->Bsl(to.V16B(), min ? t1.V16B() : t2.V16B(), min ? t2.V16B() : t1.V16B());
 }
 
 // Warning: Modifies to's upper 3 vectors, and t1
 void MIN_MAX_SS(mV, const xmm& to, const xmm& from, const xmm& t1in, bool min)
 {
-	// q29 is free here: SHUFPS(to, from, 0) below only uses q30 and the mask loads use q30 too.
+	if (to.Is(from))
+		return;
+
+	// 64-bit D-form (.2S/.8B) executes as single-uop instructions on Cortex-A57 while computing lane 0.
 	const xmm t1 = t1in.IsNone() ? RQSCRATCH3 : t1in;
-//	xSHUF.PS(to, from, 0);
-    armSHUFPS(to, from, 0);
-//	xPAND   (to, ptr128[sseMasks.MIN_MAX_1]);
-    armAsm->And(to.V16B(), to.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_1)).V16B());
-//	xPOR    (to, ptr128[sseMasks.MIN_MAX_2]);
-    armAsm->Orr(to.V16B(), to.V16B(), armLoadPtrV(PTR_CPU(mVUss4.sseMasks.MIN_MAX_2)).V16B());
-//	xPSHUF.D(t1, to, 0xee);
-    armAsm->Dup(t1.V2D(), to.V2D(), 1); //v3v2v3v2
-//	if (min) xMIN.PD(to, t1);
-//	else	 xMAX.PD(to, t1);
-    if (min) armAsm->Fminnm(to.V2D(), to.V2D(), t1.V2D());
-    else     armAsm->Fmaxnm(to.V2D(), to.V2D(), t1.V2D());
+	armAsm->Smax(t1.V2S(), to.V2S(), from.V2S());
+	armAsm->Smin(RQSCRATCH.V2S(), to.V2S(), from.V2S());
+	armAsm->Cmlt(to.V2S(), t1.V2S(), 0);
+	armAsm->Bsl(to.V8B(), min ? t1.V8B() : RQSCRATCH.V8B(), min ? RQSCRATCH.V8B() : t1.V8B());
 }
 
 // Not Used! - TriAce games only need a portion of this code to boot (see function below)

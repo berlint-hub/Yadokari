@@ -968,39 +968,30 @@ FPURECOMPILE_CONSTCODE(MADDA_S, XMMINFO_WRITEACC | XMMINFO_READACC | XMMINFO_REA
 // FPU's MAX/MIN work with all numbers (including "denormals"). Check VU's logical min max for more info.
 void recMINMAX(int info, bool ismin)
 {
-	int sreg, treg;
-	ALLOC_S(sreg); ALLOC_T(treg);
-
 	CLEAR_OU_FLAGS;
 
-    auto regS = a64::QRegister(sreg);
-    auto regT = a64::QRegister(treg);
+	auto regD = a64::QRegister(EEREC_D);
+	if (_Fs_ == _Ft_)
+	{
+		if (!(info & PROCESS_EE_S))
+			armLoad(regD.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
+		else if (EEREC_D != EEREC_S)
+			armAsm->Mov(regD.S(), 0, a64::QRegister(EEREC_S).S(), 0);
+		return;
+	}
 
-//	xPSHUF.D(xRegisterSSE(sreg), xRegisterSSE(sreg), 0x00);
-    armPSHUFD(regS, regS, 0x00);
-//	xPAND(xRegisterSSE(sreg), ptr[minmax_mask]);
-    armAsm->And(regS.V16B(), regS.V16B(), armLoadPtrV(PTR_CPU(mVUss4.minmax_mask)).V16B());
-//	xPOR(xRegisterSSE(sreg), ptr[&minmax_mask[4]]);
-    armAsm->Orr(regS.V16B(), regS.V16B(), armLoadPtrV(PTR_CPU(mVUss4.minmax_mask[4])).V16B());
-//	xPSHUF.D(xRegisterSSE(treg), xRegisterSSE(treg), 0x00);
-    armPSHUFD(regT, regT, 0x00);
-//	xPAND(xRegisterSSE(treg), ptr[minmax_mask]);
-    armAsm->And(regT.V16B(), regT.V16B(), armLoadPtrV(PTR_CPU(mVUss4.minmax_mask)).V16B());
-//	xPOR(xRegisterSSE(treg), ptr[&minmax_mask[4]]);
-    armAsm->Orr(regT.V16B(), regT.V16B(), armLoadPtrV(PTR_CPU(mVUss4.minmax_mask[4])).V16B());
-	if (ismin) {
-//        xMIN.SD(xRegisterSSE(sreg), xRegisterSSE(treg));
-        armAsm->Fminnm(regS.V1D(), regS.V1D(), regT.V1D());
-    }
-	else {
-//        xMAX.SD(xRegisterSSE(sreg), xRegisterSSE(treg));
-        armAsm->Fmaxnm(regS.V1D(), regS.V1D(), regT.V1D());
-    }
+	const a64::VRegister srcS = (info & PROCESS_EE_S) ? armQRegister(EEREC_S) : RQSCRATCH;
+	if (!(info & PROCESS_EE_S))
+		armLoad(srcS.S(), PTR_CPU(fpuRegs.fpr[_Fs_]));
 
-//	xMOVSS(xRegisterSSE(EEREC_D), xRegisterSSE(sreg));
-    armAsm->Mov(a64::QRegister(EEREC_D).S(), 0, regS.S(), 0);
+	const a64::VRegister srcT = (info & PROCESS_EE_T) ? armQRegister(EEREC_T) : RQSCRATCH2;
+	if (!(info & PROCESS_EE_T))
+		armLoad(srcT.S(), PTR_CPU(fpuRegs.fpr[_Ft_]));
 
-	_freeXMMreg(sreg); _freeXMMreg(treg);
+	armAsm->Smax(RQSCRATCH3.V2S(), srcS.V2S(), srcT.V2S());
+	armAsm->Smin(RQSCRATCH.V2S(), srcS.V2S(), srcT.V2S());
+	armAsm->Cmlt(regD.V2S(), RQSCRATCH3.V2S(), 0);
+	armAsm->Bsl(regD.V8B(), ismin ? RQSCRATCH3.V8B() : RQSCRATCH.V8B(), ismin ? RQSCRATCH.V8B() : RQSCRATCH3.V8B());
 }
 
 void recMAX_S_xmm(int info)

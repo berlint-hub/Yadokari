@@ -3,6 +3,7 @@
 
 #pragma once
 #include "microVU.h"
+#include "../arm64/VuMemoryAddress.h"
 #include <array>
 
 struct regCycleInfo
@@ -515,15 +516,135 @@ public:
 		return (i < gprTotal) ? gprMap[i].VIreg : -1;
 	}
 
+	// Emits paired STP Q-stores for adjacent full-vector dirty VF[1..31] slots and returns
+	// the bitmask of host XMM indices whose memory store was already emitted.
+	u32 emitPairedVFStores(bool callerSavedOnly)
+	{
+		std::array<int, 32> vfToXmm;
+		vfToXmm.fill(-1);
+		for (int i = 0; i < xmmTotal; ++i)
+		{
+			if (callerSavedOnly && !armIsCallerSavedXmm(i))
+				continue;
+			const microMapXMM& mapX = xmmMap[i];
+			if (mapX.VFreg >= 1 && mapX.VFreg <= 31 && mapX.xyzw == 0xf && vfToXmm[mapX.VFreg] < 0)
+				vfToXmm[mapX.VFreg] = i;
+		}
+
+		int pairCount = 0;
+		for (int vf = 1; vf <= 30; ++vf)
+		{
+			if (vfToXmm[vf] >= 0 && vfToXmm[vf + 1] >= 0)
+			{
+				++pairCount;
+				++vf;
+			}
+		}
+
+		const s64 vf0Off = PTR_CPU(vuRegs[index].VF[0]).GetOffset();
+		const auto anchor = VuMemoryAddress::computeVfPairAnchor(vf0Off);
+		if (pairCount <= anchor.addCost)
+			return 0;
+
+		a64::Register baseReg = RSTATE_CPU;
+		if (anchor.anchorDisp != 0)
+		{
+			armAsm->Add(RXVIXLSCRATCH, RSTATE_CPU, anchor.anchorDisp);
+			baseReg = RXVIXLSCRATCH;
+		}
+
+		const s64 relVf0 = vf0Off - anchor.anchorDisp;
+		u32 emittedMask = 0;
+		for (int vf = 1; vf <= 30; ++vf)
+		{
+			const int r0 = vfToXmm[vf];
+			const int r1 = vfToXmm[vf + 1];
+			if (r0 >= 0 && r1 >= 0)
+			{
+				armAsm->Stp(armQRegister(r0).Q(), armQRegister(r1).Q(), a64::MemOperand(baseReg, relVf0 + vf * 16));
+				emittedMask |= (1u << r0) | (1u << r1);
+				++vf;
+			}
+		}
+		return emittedMask;
+	}
+
+	void preloadVFRegs(const u8* vfs, int count)
+	{
+		if (count <= 0)
+			return;
+
+		std::array<int, 32> vfToXmm;
+		vfToXmm.fill(-1);
+		for (int k = 0; k < count; ++k)
+		{
+			const u8 vf = vfs[k];
+			counter++;
+			const int x = findFreeReg(vf);
+			writeBackReg(armQRegister(x));
+			xmmMap[x].VFreg = vf;
+			xmmMap[x].xyzw = 0;
+			xmmMap[x].isZero = false;
+			xmmMap[x].count = counter;
+			xmmMap[x].isNeeded = false;
+			updateCOP2AllocState(x);
+			vfToXmm[vf] = x;
+		}
+
+		int pairCount = 0;
+		for (int vf = 1; vf <= 30; ++vf)
+		{
+			if (vfToXmm[vf] >= 0 && vfToXmm[vf + 1] >= 0)
+			{
+				++pairCount;
+				++vf;
+			}
+		}
+
+		u32 pairedMask = 0;
+		const s64 vf0Off = PTR_CPU(vuRegs[index].VF[0]).GetOffset();
+		const auto anchor = VuMemoryAddress::computeVfPairAnchor(vf0Off);
+		if (pairCount > anchor.addCost)
+		{
+			a64::Register baseReg = RSTATE_CPU;
+			if (anchor.anchorDisp != 0)
+			{
+				armAsm->Add(RXVIXLSCRATCH, RSTATE_CPU, anchor.anchorDisp);
+				baseReg = RXVIXLSCRATCH;
+			}
+			const s64 relVf0 = vf0Off - anchor.anchorDisp;
+			for (int vf = 1; vf <= 30; ++vf)
+			{
+				const int r0 = vfToXmm[vf];
+				const int r1 = vfToXmm[vf + 1];
+				if (r0 >= 0 && r1 >= 0)
+				{
+					armAsm->Ldp(armQRegister(r0).Q(), armQRegister(r1).Q(), a64::MemOperand(baseReg, relVf0 + vf * 16));
+					pairedMask |= (1u << r0) | (1u << r1);
+					++vf;
+				}
+			}
+		}
+
+		for (int k = 0; k < count; ++k)
+		{
+			const u8 vf = vfs[k];
+			const int x = vfToXmm[vf];
+			if (!(pairedMask & (1u << x)))
+				armAsm->Ldr(armQRegister(x).Q(), PTR_CPU(vuRegs[index].VF[vf]));
+		}
+	}
+
 	// Flushes all allocated registers (i.e. writes-back to memory all modified registers).
 	// If clearState is 0, then it keeps cached reg data valid
 	// If clearState is 1, then it invalidates all cached reg data after write-back
 	void flushAll(bool clearState = true)
 	{
+		const u32 pairedMask = emitPairedVFStores(false);
         int i;
 		for (i = 0; i < xmmTotal; ++i)
 		{
-			writeBackReg(xmm(i));
+			writeBackReg(xmm(i), true, (pairedMask & (1u << i)) != 0);
 			if (clearState)
 				clearReg(i);
 		}
@@ -538,13 +659,14 @@ public:
 
 	void flushCallerSavedRegisters(bool clearNeeded = false)
 	{
+		const u32 pairedMask = emitPairedVFStores(true);
         int i;
 		for (i = 0; i < xmmTotal; ++i)
 		{
 			if (!armIsCallerSavedXmm(i))
 				continue;
 
-			writeBackReg(xmm(i));
+			writeBackReg(xmm(i), true, (pairedMask & (1u << i)) != 0);
 			if (clearNeeded || !xmmMap[i].isNeeded)
 				clearReg(i);
 		}
@@ -597,10 +719,14 @@ public:
 	void TDwritebackAll()
 	{
 		// NOTE: We don't clear state here, this happens in an optional branch
+		const u32 pairedMask = emitPairedVFStores(false);
 
         int i;
 		for (i = 0; i < xmmTotal; ++i)
 		{
+			if (pairedMask & (1u << i))
+				continue;
+
 			microMapXMM& mapX = xmmMap[xmm(i).GetCode()];
 
 			if ((mapX.VFreg > 0) && mapX.xyzw) // Reg was modified and not Temp or vf0
@@ -693,25 +819,28 @@ public:
 	// Writes back modified reg to memory.
 	// If all vectors modified, then keeps the VF reg cached in the xmm register.
 	// If reg was not modified, then keeps the VF reg cached in the xmm register.
-	void writeBackReg(const xmm& reg, bool invalidateRegs = true)
+	void writeBackReg(const xmm& reg, bool invalidateRegs = true, bool skipStore = false)
 	{
         u32 reg_code = reg.GetCode();
 		microMapXMM& mapX = xmmMap[reg_code];
 
 		if ((mapX.VFreg > 0) && mapX.xyzw) // Reg was modified and not Temp or vf0
 		{
-			if (mapX.VFreg == 33) {
-//                xMOVSS(ptr32[&getVI(REG_I)], reg);
-                armAsm->Str(reg.S(), PTR_CPU(vuRegs[index].VI[REG_I]));
-            }
-			else if (mapX.VFreg == 32) {
-//                mVUsaveReg(reg, ptr[&regs().ACC], mapX.xyzw, true);
-                mVUsaveReg(reg, PTR_CPU(vuRegs[index].ACC), mapX.xyzw, true);
-            }
-			else {
-//                mVUsaveReg(reg, ptr[&getVF(mapX.VFreg)], mapX.xyzw, true);
-                mVUsaveReg(reg, PTR_CPU(vuRegs[index].VF[mapX.VFreg]), mapX.xyzw, true);
-            }
+			if (!skipStore)
+			{
+				if (mapX.VFreg == 33) {
+//                    xMOVSS(ptr32[&getVI(REG_I)], reg);
+                    armAsm->Str(reg.S(), PTR_CPU(vuRegs[index].VI[REG_I]));
+                }
+				else if (mapX.VFreg == 32) {
+//                    mVUsaveReg(reg, ptr[&regs().ACC], mapX.xyzw, true);
+                    mVUsaveReg(reg, PTR_CPU(vuRegs[index].ACC), mapX.xyzw, true);
+                }
+				else {
+//                    mVUsaveReg(reg, ptr[&getVF(mapX.VFreg)], mapX.xyzw, true);
+                    mVUsaveReg(reg, PTR_CPU(vuRegs[index].VF[mapX.VFreg]), mapX.xyzw, true);
+                }
+			}
 
 			if (invalidateRegs)
 			{

@@ -29,7 +29,7 @@ static void EmitRandom(int n) {
 	armAsm->Ldr(a64::q28, a64::MemOperand(a64::x27, offsetof(CState, minvals)));
 	for (int k = 0; k < n; k++) {
 		const int d = rng() % 8, a = rng() % 8, b = rng() % 8;
-		switch (rng() % 34) {
+		switch (rng() % 41) {
 			case 0: case 1: case 2: Clamp(d, false); break;
 			case 3: Clamp(d, true); break;
 			case 4: armAsm->Fadd(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
@@ -62,6 +62,13 @@ static void EmitRandom(int n) {
 			case 31: armAsm->Movi(V(d).V4S(), 0); break;
 			case 32: armAsm->Fcmp(V(a).S(), 0.0); armAsm->Fmov(a64::WRegister(d), V(b).S()); break;
 			case 33: armAsm->Str(a64::WRegister(d), a64::MemOperand(a64::x28, offsetof(Io, wout) + 4 * (rng() % 4))); armAsm->Str(a64::QRegister(a), a64::MemOperand(a64::x28, offsetof(Io, vout) + 16 * a)); break;
+			case 34: armAsm->Fmov(V(d).V4S(), (rng() & 1) ? 1.0f : -2.5f); break;
+			case 35: armAsm->Fmov(V(d).V2S(), (rng() & 1) ? 0.5f : -1.0f); break;
+			case 36: armAsm->Smax(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
+			case 37: armAsm->Smin(V(d).V4S(), V(a).V4S(), V(b).V4S()); break;
+			case 38: armAsm->Smax(V(d).V2S(), V(a).V2S(), V(b).V2S()); break;
+			case 39: armAsm->Smin(V(d).V2S(), V(a).V2S(), V(b).V2S()); break;
+			case 40: armAsm->Smax(V(d).V8H(), V(a).V8H(), V(b).V8H()); break; // halfword SMAX: must NOT claim clamped
 		}
 	}
 	Sync();
@@ -88,6 +95,11 @@ static bool TestRangePreservingPropagation() {
 		Clamp(6, false);
 		armAsm->Movi(V(7).V4S(), 0);
 		armAsm->Ins(V(7).V4S(), 1, V(5).V4S(), 2);
+		armAsm->Fmov(V(7).V4S(), 1.0f);
+		armAsm->Smax(V(7).V4S(), V(7).V4S(), V(5).V4S());
+		armAsm->Smin(V(6).V4S(), V(6).V4S(), V(7).V4S());
+		// Unclamped input V(4) must keep destination V(4) unclamped:
+		armAsm->Smax(V(4).V4S(), V(4).V4S(), V(7).V4S());
 		// Non-VReg writers and stores must NOT invalidate any clamped VRegs:
 		armAsm->Fcmp(V(0).S(), 0.0);
 		armAsm->Fmov(a64::w0, V(1).S());
@@ -97,7 +109,7 @@ static bool TestRangePreservingPropagation() {
 		Clamp(7, false);
 	});
 	constexpr u32 expected_mask = 0xefu;
-	if ((g_mask & expected_mask) != expected_mask || g_emitted != 1 || g_skipped != 6) {
+	if ((g_mask & 0xffu) != expected_mask || g_emitted != 1 || g_skipped != 6) {
 		std::printf("range-preserving clamp propagation failed: mask=%08x emitted=%u skipped=%u\n", g_mask, g_emitted, g_skipped);
 		return false;
 	}

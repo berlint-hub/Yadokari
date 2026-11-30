@@ -207,20 +207,45 @@ __fi void VifUnpackNEON_Dynarec::SetMasks(int cS) const
 	const int idx = v.idx;
 	const vifStruct& vif = MTVU_VifX;
 
+	static_assert(offsetof(vifStruct, MaskCol) == offsetof(vifStruct, MaskRow) + 16,
+		"vifStruct::MaskCol must immediately follow MaskRow for paired LDP");
+
 	//This could have ended up copying the row when there was no row to write.1810080
 	u32 m0 = vB.mask; //The actual mask example 0x03020100
 	u32 m3 = ((m0 & 0xaaaaaaaa) >> 1) & ~m0; //all the upper bits, so our example 0x01010000 & 0xFCFDFEFF = 0x00010000 just the cols (shifted right for maskmerge)
 	u32 m2 = (m0 & 0x55555555) & (~m0 >> 1); // 0x1000100 & 0xFE7EFF7F = 0x00000100 Just the row
 
-	if ((doMask && m2) || doMode)
+	const bool loadRow = (doMask && m2) || doMode;
+	const bool loadCol = doMask && m3;
+
+	if (loadRow && loadCol)
 	{
-		armLoadPtr(xmmRow, &vif.MaskRow);
+		const a64::Register maskBase = (doMode >= 2) ? RXARG3 : RSCRATCHADDR;
+		armMoveAddressToReg(maskBase, &vif.MaskRow);
+		armAsm->Ldp(xmmRow.Q(), xmmCol0.Q(), a64::MemOperand(maskBase));
 		MSKPATH3_LOG("Moving row");
 	}
-	if (doMask && m3)
+	else if (loadRow)
+	{
+		if (doMode >= 2)
+		{
+			armMoveAddressToReg(RXARG3, &vif.MaskRow);
+			armAsm->Ldr(xmmRow.Q(), a64::MemOperand(RXARG3));
+		}
+		else
+		{
+			armLoadPtr(xmmRow, &vif.MaskRow);
+		}
+		MSKPATH3_LOG("Moving row");
+	}
+	else if (loadCol)
+	{
+		armLoadPtr(xmmCol0, &vif.MaskCol);
+	}
+
+	if (loadCol)
 	{
 		VIF_LOG("Merging Cols");
-		armLoadPtr(xmmCol0, &vif.MaskCol);
 		if ((cS >= 2) && (m3 & 0x0000ff00))
 			armAsm->Dup(xmmCol1.V4S(), xmmCol0.V4S(), 1);
 		if ((cS >= 3) && (m3 & 0x00ff0000))
@@ -304,8 +329,8 @@ void VifUnpackNEON_Dynarec::doMaskWrite(const vixl::aarch64::VRegister& regX) co
 
 void VifUnpackNEON_Dynarec::writeBackRow() const
 {
-	const int idx = v.idx;
-	armStorePtr(xmmRow, &(MTVU_VifX.MaskRow));
+	// SetMasks caches &vif.MaskRow in RXARG3 whenever doMode >= 2.
+	armAsm->Str(xmmRow.Q(), a64::MemOperand(RXARG3));
 
 	VIF_LOG("nVif: writing back row reg! [doMode = %d]", doMode);
 }
@@ -411,13 +436,41 @@ void VifUnpackNEON_Dynarec::CompileRoutine()
 	// Value passed determines # of col regs we need to load
 	SetMasks(isFill ? blockSize : cycleSize);
 
+	const bool canPairV4_32 = (upkNum == 12 && !doMask && !doMode);
+	const s64 srcRebaseLimit = (upkNum == 12) ? 992 : 240;
+	const s64 dstRebaseLimit = canPairV4_32 ? 992 : 4064;
+
 	while (vNum)
 	{
+		if (srcIndirect.GetOffset() >= srcRebaseLimit)
+		{
+			armAsm->Add(RXARG2, RXARG2, srcIndirect.GetOffset());
+			srcIndirect = a64::MemOperand(RXARG2);
+		}
+		if (dstIndirect.GetOffset() >= dstRebaseLimit)
+		{
+			armAsm->Add(RXARG1, RXARG1, dstIndirect.GetOffset());
+			dstIndirect = a64::MemOperand(RXARG1);
+		}
+
 		// Determine if reads/processing can be skipped.
 		ProcessMasks();
 
 		if (vCL < cycleSize)
 		{
+			if (canPairV4_32 && vNum >= 2 && ((!isFill && skipSize == 0) || (vCL + 1) < cycleSize))
+			{
+				armAsm->Ldp(destReg.Q(), workReg.Q(), srcIndirect);
+				armAsm->Stp(destReg.Q(), workReg.Q(), dstIndirect);
+
+				dstIndirect = armOffsetMemOperand(dstIndirect, 32);
+				srcIndirect = armOffsetMemOperand(srcIndirect, 32);
+
+				vNum -= 2;
+				vCL = (!isFill && skipSize == 0) ? ((vCL + 2) % blockSize) : ((vCL + 2 == blockSize) ? 0 : (vCL + 2));
+				continue;
+			}
+
 			ModUnpack(upkNum, false);
 			xUnpack(upkNum);
 			xMovDest();

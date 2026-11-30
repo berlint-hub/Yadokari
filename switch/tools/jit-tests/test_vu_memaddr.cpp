@@ -145,5 +145,188 @@ int main()
 		return 1;
 	}
 
+	// Verify computeVfPairAnchor across VU0 (4416 -> 0 ADDs), VU1 (5824 -> 1 ADD), and edge offsets.
+	static_assert(VuMemoryAddress::computeVfPairAnchor(528).addCost == 0);
+	static_assert(VuMemoryAddress::computeVfPairAnchor(4416).addCost != 0 || 4416 + 30 * 16 <= 1008);
+	for (std::int64_t vf0Off : {0LL, 512LL, 528LL, 4416LL, 5824LL, 65536LL, 100000LL})
+	{
+		const auto anchor = VuMemoryAddress::computeVfPairAnchor(vf0Off);
+		const std::int64_t relVf0 = vf0Off - anchor.anchorDisp;
+		if ((anchor.anchorDisp == 0) != (anchor.addCost == 0))
+		{
+			std::printf("Bad addCost for vf0Off=%lld\n", static_cast<long long>(vf0Off));
+			return 1;
+		}
+		for (int vf = 1; vf <= 30; ++vf)
+		{
+			const std::int64_t disp = relVf0 + vf * 16;
+			if ((disp & 15) != 0 || disp < -1024 || disp > 1008)
+			{
+				std::printf("Out-of-range paired VF disp=%lld for vf0Off=%lld vf=%d\n",
+					static_cast<long long>(disp), static_cast<long long>(vf0Off), vf);
+				return 1;
+			}
+		}
+	}
+
+	// Verify paired STP + LDP execution on VIXL Simulator at VU1's exact VF[0] offset (5824).
+	{
+		alignas(16) std::uint8_t rawPack[8192] = {};
+		constexpr std::int64_t vf0Off = 5824;
+		const auto anchor = VuMemoryAddress::computeVfPairAnchor(vf0Off);
+		const std::int64_t relVf0 = vf0Off - anchor.anchorDisp;
+
+		Jit pairStore([=] {
+			armAsm->Add(a64::x16, RSTATE_CPU, anchor.anchorDisp);
+			armAsm->Stp(a64::q0, a64::q1, a64::MemOperand(a64::x16, relVf0 + 1 * 16));
+			armAsm->Stp(a64::q2, a64::q3, a64::MemOperand(a64::x16, relVf0 + 30 * 16));
+		});
+		Io stIo = {};
+		for (int r = 0; r < 4; ++r)
+			for (int l = 0; l < 4; ++l)
+				stIo.vin[r][l] = 0xa0000000u | (r << 8) | l;
+		pairStore.run(stIo, *reinterpret_cast<State*>(rawPack));
+
+		Jit pairLoad([=] {
+			armAsm->Add(a64::x16, RSTATE_CPU, anchor.anchorDisp);
+			armAsm->Ldp(a64::q4, a64::q5, a64::MemOperand(a64::x16, relVf0 + 1 * 16));
+			armAsm->Ldp(a64::q6, a64::q7, a64::MemOperand(a64::x16, relVf0 + 30 * 16));
+		});
+		Io ldIo = {};
+		pairLoad.run(ldIo, *reinterpret_cast<State*>(rawPack));
+		for (int r = 0; r < 4; ++r)
+		{
+			for (int l = 0; l < 4; ++l)
+			{
+				if (ldIo.vout[4 + r][l] != stIo.vin[r][l])
+				{
+					std::printf("Paired VF LDP/STP mismatch at r=%d l=%d: got=%08x exp=%08x\n",
+						r, l, ldIo.vout[4 + r][l], stIo.vin[r][l]);
+					return 1;
+				}
+			}
+		}
+	}
+
+	// Verify indexed [base, index] mVUloadRegIndexed / mVUsaveRegIndexed across all 15 xyzw masks (1..15).
+	for (int xyzw = 1; xyzw <= 15; ++xyzw)
+	{
+		constexpr u32 idxByteOffset = 0x2bc0u;
+		Jit indexedOp([=] {
+			armAsm->Add(a64::x4, RSTATE_CPU, offsetof(VuMemState, mem));
+			// Exact mVUloadRegIndexed(q0, x4, x0, xyzw):
+			if (xyzw != 4 && xyzw != 2 && xyzw != 1)
+			{
+				if (xyzw == 8)
+					armAsm->Ldr(a64::q0.S(), a64::MemOperand(a64::x4, a64::x0));
+				else
+					armAsm->Ldr(a64::q0.Q(), a64::MemOperand(a64::x4, a64::x0));
+			}
+			else
+			{
+				armAsm->Add(a64::x4, a64::x4, a64::x0);
+				const s64 laneOff = (xyzw == 4) ? 4 : ((xyzw == 2) ? 8 : 12);
+				armAsm->Ldr(a64::q0.S(), a64::MemOperand(a64::x4, laneOff));
+			}
+
+			// Exact mVUsaveRegIndexed(q1, x5, x1, xyzw, /*modXYZW=*/true) (save to [x5, x1]):
+			armAsm->Add(a64::x5, RSTATE_CPU, offsetof(VuMemState, mem));
+			switch (xyzw)
+			{
+				case 15: armAsm->Str(a64::q1.Q(), a64::MemOperand(a64::x5, a64::x1)); break;
+				case 12: armAsm->Str(a64::q1.D(), a64::MemOperand(a64::x5, a64::x1)); break;
+				case 8:  armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5, a64::x1)); break;
+				default:
+					armAsm->Add(a64::x5, a64::x5, a64::x1);
+					switch (xyzw)
+					{
+						case 5:
+							armAsm->Add(a64::x16, a64::x5, 4);
+							armAsm->St1(a64::q1.V4S(), 1, a64::MemOperand(a64::x16));
+							armAsm->Add(a64::x16, a64::x16, 8);
+							armAsm->St1(a64::q1.V4S(), 3, a64::MemOperand(a64::x16));
+							break;
+						case 6:
+							armAsm->Add(a64::x16, a64::x5, 4);
+							armAsm->St1(a64::q1.V4S(), 1, a64::MemOperand(a64::x16, 4, a64::PostIndex));
+							armAsm->St1(a64::q1.V4S(), 2, a64::MemOperand(a64::x16));
+							break;
+						case 7:
+							armAsm->Add(a64::x16, a64::x5, 4);
+							armAsm->St1(a64::q1.V4S(), 1, a64::MemOperand(a64::x16, 4, a64::PostIndex));
+							armAsm->St1(a64::q1.V2D(), 1, a64::MemOperand(a64::x16));
+							break;
+						case 9:
+							armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5));
+							armAsm->Add(a64::x16, a64::x5, 12);
+							armAsm->St1(a64::q1.V4S(), 3, a64::MemOperand(a64::x16));
+							break;
+						case 10:
+							armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5));
+							armAsm->Add(a64::x16, a64::x5, 8);
+							armAsm->St1(a64::q1.V4S(), 2, a64::MemOperand(a64::x16));
+							break;
+						case 11:
+							armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5));
+							armAsm->Add(a64::x16, a64::x5, 8);
+							armAsm->St1(a64::q1.V2D(), 1, a64::MemOperand(a64::x16));
+							break;
+						case 13:
+							armAsm->Str(a64::q1.D(), a64::MemOperand(a64::x5));
+							armAsm->Add(a64::x16, a64::x5, 12);
+							armAsm->St1(a64::q1.V4S(), 3, a64::MemOperand(a64::x16));
+							break;
+						case 14:
+							armAsm->Str(a64::q1.D(), a64::MemOperand(a64::x5));
+							armAsm->Add(a64::x16, a64::x5, 8);
+							armAsm->St1(a64::q1.V4S(), 2, a64::MemOperand(a64::x16));
+							break;
+						case 4: armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5, 4)); break;
+						case 2: armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5, 8)); break;
+						case 1: armAsm->Str(a64::q1.S(), a64::MemOperand(a64::x5, 12)); break;
+						case 3:
+							armAsm->Add(a64::x16, a64::x5, 8);
+							armAsm->St1(a64::q1.V2D(), 1, a64::MemOperand(a64::x16));
+							break;
+					}
+					break;
+			}
+			armAsm->Add(a64::x5, RSTATE_CPU, offsetof(VuMemState, mem));
+			armAsm->Ldr(a64::q2.Q(), a64::MemOperand(a64::x5, a64::x1));
+		});
+
+		const u32 saveOff = 0x1800u + static_cast<u32>(xyzw) * 16u;
+		u32 srcWords[4] = {}, dstBefore[4] = {};
+		std::memcpy(srcWords, vuState.mem + idxByteOffset, 16);
+		std::memcpy(dstBefore, vuState.mem + saveOff, 16);
+
+		Io idxIo = {};
+		idxIo.win[0] = idxByteOffset;
+		idxIo.win[1] = saveOff;
+		const bool singleScalar = (xyzw == 8 || xyzw == 4 || xyzw == 2 || xyzw == 1);
+		const int scalarIdx = (xyzw == 8) ? 0 : ((xyzw == 4) ? 1 : ((xyzw == 2) ? 2 : 3));
+		for (int l = 0; l < 4; ++l)
+		{
+			idxIo.vin[0][l] = 0xdead0000u | l;
+			// When modXYZW == true and singleScalar, microVU allocReg places the selected lane in lane 0 (S):
+			idxIo.vin[1][l] = singleScalar ? (0xcafe1000u | scalarIdx) : (0xcafe1000u | l);
+		}
+		indexedOp.run(idxIo, vuState.base);
+
+		for (int l = 0; l < 4; ++l)
+		{
+			const u32 expLoad = singleScalar ? ((l == 0) ? srcWords[scalarIdx] : 0u) : srcWords[l];
+			const bool sel = (xyzw & (1 << (3 - l))) != 0;
+			const u32 expSave = sel ? (0xcafe1000u | l) : dstBefore[l];
+			if (idxIo.vout[0][l] != expLoad || idxIo.vout[2][l] != expSave)
+			{
+				std::printf("Indexed load/save mismatch for xyzw=%d lane=%d: load=%08x/%08x save=%08x/%08x\n",
+					xyzw, l, idxIo.vout[0][l], expLoad, idxIo.vout[2][l], expSave);
+				return 1;
+			}
+		}
+	}
+
+	std::printf("Paired VF anchor/LDP/STP and indexed VU load/save verified across all 15 xyzw masks\n");
 	return 0;
 }

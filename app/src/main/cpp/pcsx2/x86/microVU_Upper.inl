@@ -305,11 +305,23 @@ static void setupFtReg(microVU& mVU, xmm& Ft, xmm& tempFt, int opCase, int clamp
 	}
 	opCase2
 	{
-		tempFt = mVU.regAlloc->allocReg(_Ft_);
-		Ft     = mVU.regAlloc->allocReg();
-		mVUunpack_xyzw(Ft, tempFt, _bc_);
-		mVU.regAlloc->clearNeeded(tempFt);
-		tempFt = Ft;
+		if (_Ft_ == 0)
+		{
+			Ft = mVU.regAlloc->allocReg();
+			if (_bc_ == 3)
+				armAsm->Fmov(Ft.V4S(), 1.0f);
+			else
+				armAsm->Movi(Ft.V4S(), 0);
+			tempFt = Ft;
+		}
+		else
+		{
+			tempFt = mVU.regAlloc->allocReg(_Ft_);
+			Ft     = mVU.regAlloc->allocReg();
+			mVUunpack_xyzw(Ft, tempFt, _bc_);
+			mVU.regAlloc->clearNeeded(tempFt);
+			tempFt = Ft;
+		}
 	}
 	opCase3
 	{
@@ -341,6 +353,24 @@ static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool is
 		if (doSafeSub(mVU, opCase, opType, isACC))
 			return;
 
+		// VF00 lanes are non-negative (+0.0f / +1.0f), so fp_max/fp_min against VF00 reduces
+		// to a single signed SMAX/SMIN without allocating an Ft temporary or touching memory.
+		if (opCase == 2 && _Ft_ == 0 && (opType == 3 || opType == 4))
+		{
+			const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, _Fd_, _X_Y_Z_W);
+			if (_bc_ == 3)
+				armAsm->Fmov(RQSCRATCH.V4S(), 1.0f);
+			else
+				armAsm->Movi(RQSCRATCH.V4S(), 0);
+			if (opType == 3)
+				armAsm->Smax(Fs.V4S(), Fs.V4S(), RQSCRATCH.V4S());
+			else
+				armAsm->Smin(Fs.V4S(), Fs.V4S(), RQSCRATCH.V4S());
+			mVU.regAlloc->clearNeeded(Fs);
+			mVU.profiler.EmitOp(opEnum);
+			return;
+		}
+
 		xmm Fs, Ft, ACC, tempFt;
 		setupFtReg(mVU, Ft, tempFt, opCase, clampType);
 
@@ -361,8 +391,15 @@ static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool is
 		if (clampType & cFt) mVUclamp2(mVU, Ft, a64::NoVReg, _X_Y_Z_W);
 		if (clampType & cFs) mVUclamp2(mVU, Fs, a64::NoVReg, _X_Y_Z_W);
 
-		if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, a64::NoVReg, a64::NoVReg);
-		else          SSE_PS[opType](mVU, Fs, Ft, a64::NoVReg, a64::NoVReg);
+		if ((opType == 3 || opType == 4) && (_Fs_ == 0 || (opCase == 1 && _Ft_ == 0)))
+		{
+			if (opType == 3)
+				armAsm->Smax(Fs.V4S(), Fs.V4S(), Ft.V4S());
+			else
+				armAsm->Smin(Fs.V4S(), Fs.V4S(), Ft.V4S());
+		}
+		else if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, a64::NoVReg, a64::NoVReg);
+		else               SSE_PS[opType](mVU, Fs, Ft, a64::NoVReg, a64::NoVReg);
 
 		if (isACC)
 		{

@@ -696,13 +696,15 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 	const u32 orig_pc = iPC;
 	int free_regs = mVU.regAlloc->getFreeXmmCount();
 	int free_gprs = mVU.regAlloc->getFreeGPRCount();
+	u8 vfs_to_preload[32];
+	int num_vfs_to_preload = 0;
 
-	auto preloadVF = [&mVU, &vfs_loaded, &free_regs](u8 reg)
+	auto preloadVF = [&vfs_loaded, &free_regs, &vfs_to_preload, &num_vfs_to_preload](u8 reg)
 	{
 		if (free_regs <= REQUIRED_FREE_XMMS || reg == 0 || (vfs_loaded & (1u << reg)) != 0)
 			return;
 
-		mVU.regAlloc->clearNeeded(mVU.regAlloc->allocReg(reg));
+		vfs_to_preload[num_vfs_to_preload++] = reg;
 		vfs_loaded |= (1u << reg);
 		free_regs--;
 	};
@@ -774,6 +776,7 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 			break;
 	}
 
+	mVU.regAlloc->preloadVFRegs(vfs_to_preload, num_vfs_to_preload);
 	iPC = orig_pc;
 }
 

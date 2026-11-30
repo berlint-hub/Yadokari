@@ -69,7 +69,7 @@ namespace ClampTracker
 			}
 
 			// Literal load (LDR S/D/Q literal).
-			if ((insn & 0x3B000000u) == 0x1C000000u)
+			if ((insn & 0x3F000000u) == 0x1C000000u)
 				return mask & ~(1u << rd);
 
 			// Single register LDR/STR (immediate, register, pre/post-index, unscaled): bit 22 is L (1 = LDR, 0 = STR).
@@ -164,6 +164,16 @@ namespace ClampTracker
 				if ((op == 0 && (cmode & 1) == 0 && cmode != 14) || (op == 0 && cmode == 14) || (op == 1 && cmode == 14))
 					return mask | (1u << rd);
 			}
+
+			// FMOV Vd.<2S|4S>, #imm8 (op=0, cmode=1111, o2=0): every encodable FP32 immediate is a normal
+			// finite float in [-31.0f, -0.125f] U [0.125f, 31.0f] (.2S zeroes the upper 64 bits).
+			if ((insn & 0xBFF8FC00u) == 0x0F00F400u)
+				return mask | (1u << rd);
+
+			// SMAX/SMIN Vd.<2S|4S>, Vn.<2S|4S>, Vm.<2S|4S>: each 32-bit lane is copied unchanged from Vn or Vm
+			// (.2S zeroes the upper 64 bits), preserving finite non-denormal FP32 values when both inputs are clamped.
+			if ((insn & 0xBFE0F400u) == 0x0EA06400u)
+				return ((mask & (1u << rn)) && (mask & (1u << rm))) ? (mask | (1u << rd)) : (mask & ~(1u << rd));
 
 			// FABS/FNEG Vd.<2S|4S>, Vn.<2S|4S>: these preserve finite values in
 			// [-FLT_MAX, FLT_MAX]. Restrict to FP32 so half/double operations are not

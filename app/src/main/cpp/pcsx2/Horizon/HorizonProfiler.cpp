@@ -296,9 +296,12 @@ namespace
 		s_regions.clear();
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetEERec()), reinterpret_cast<uptr>(SysMemory::GetEERecEnd()), "[EE JIT]"});
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetIOPRec()), reinterpret_cast<uptr>(SysMemory::GetIOPRecEnd()), "[IOP JIT]"});
+		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetVIF0Rec()), reinterpret_cast<uptr>(SysMemory::GetVIF0RecEnd()), "[VIF0 JIT]"});
+		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetVIF1Rec()), reinterpret_cast<uptr>(SysMemory::GetVIF1RecEnd()), "[VIF1 JIT]"});
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetVU0Rec()), reinterpret_cast<uptr>(SysMemory::GetVU0RecEnd()), "[VU0 JIT]"});
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetVU1Rec()), reinterpret_cast<uptr>(SysMemory::GetVU1RecEnd()), "[VU1 JIT]"});
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetVIFUnpackRec()), reinterpret_cast<uptr>(SysMemory::GetVIFUnpackRecEnd()), "[VIF unpack JIT]"});
+		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetSWRec()), reinterpret_cast<uptr>(SysMemory::GetSWRecEnd()), "[SW GS JIT]"});
 		s_regions.push_back({reinterpret_cast<uptr>(SysMemory::GetCodePtr(0)), reinterpret_cast<uptr>(SysMemory::GetCodePtr(HostMemoryMap::CodeSize)), "[other JIT]"});
 		s_ee_jit_key = KEY_REGION_BASE + 0;
 
@@ -1550,9 +1553,12 @@ namespace
 			} const regions[] = {
 				{SysMemory::GetEERec(), SysMemory::GetEERecEnd(), "EE JIT"},
 				{SysMemory::GetIOPRec(), SysMemory::GetIOPRecEnd(), "IOP JIT"},
+				{SysMemory::GetVIF0Rec(), SysMemory::GetVIF0RecEnd(), "VIF0 JIT"},
+				{SysMemory::GetVIF1Rec(), SysMemory::GetVIF1RecEnd(), "VIF1 JIT"},
 				{SysMemory::GetVU0Rec(), SysMemory::GetVU0RecEnd(), "VU0 JIT"},
 				{SysMemory::GetVU1Rec(), SysMemory::GetVU1RecEnd(), "VU1 JIT"},
 				{SysMemory::GetVIFUnpackRec(), SysMemory::GetVIFUnpackRecEnd(), "VIF unpack JIT"},
+				{SysMemory::GetSWRec(), SysMemory::GetSWRecEnd(), "SW GS JIT"},
 				{code, SysMemory::GetCodePtr(HostMemoryMap::CodeSize), "other JIT"},
 			};
 			for (const auto& region : regions)

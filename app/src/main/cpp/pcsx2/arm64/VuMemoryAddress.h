@@ -21,4 +21,34 @@ constexpr std::optional<std::uint32_t> constantOffset(bool vu1, std::uint16_t vi
 
 	return ((address & 0xffu) << 4) + laneOffset;
 }
+
+struct VfPairAnchor
+{
+	std::int64_t anchorDisp;
+	std::int32_t addCost;
+};
+
+// Chooses a base displacement from RSTATE_CPU so every adjacent Q-register pair (VF[k], VF[k+1])
+// for k in [1, 30] has a signed 7-bit scaled LDP/STP immediate in [-1024, +1008].
+constexpr VfPairAnchor computeVfPairAnchor(std::int64_t vf0Offset)
+{
+	if ((vf0Offset & 15) == 0 && vf0Offset >= -1040 && vf0Offset <= 528)
+		return {0, 0};
+
+	if (vf0Offset >= 0 && vf0Offset <= 4095)
+		return {vf0Offset, 1};
+
+	if ((vf0Offset & 15) == 0 && vf0Offset > 4095)
+	{
+		const std::int64_t low4k = vf0Offset & ~0xfffLL;
+		if (low4k <= (4095LL << 12) && (vf0Offset - low4k) <= 528)
+			return {low4k, 1};
+
+		const std::int64_t high4k = (vf0Offset + 0xfffLL) & ~0xfffLL;
+		if (high4k <= (4095LL << 12) && (vf0Offset - high4k) >= -1040)
+			return {high4k, 1};
+	}
+
+	return {vf0Offset, 2};
+}
 } // namespace VuMemoryAddress
