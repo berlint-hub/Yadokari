@@ -5,7 +5,7 @@ name: Switch Build
 # - nxvk: builds the NXVK Vulkan portlib in NXVK's own toolchain image. The staged portlib is cached
 #   per NXVK commit, so only a new NXVK commit costs a full Mesa build.
 # - nro: builds the emulator (Release, Vulkan only) in devkitpro/devkita64 and uploads the .nro.
-# - publish: (pushes and manual runs only) puts the .nro on the branch's update channel, a pre-release
+# - publish: pushes and opt-in manual runs put the .nro on the branch's update channel, a pre-release
 #   tagged "nightly" for the default branch and "nightly-<branch>" otherwise. The app's Update menu
 #   downloads https://github.com/<repo>/releases/download/<channel>/armsx2nx.nro from there.
 
@@ -26,6 +26,11 @@ on:
         description: 'NXVK branch, tag or commit (empty = default branch)'
         required: false
         default: ''
+      publish:
+        description: 'Publish the build to the Switch update channel (manual runs only; default: build artifact only)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -214,7 +219,7 @@ jobs:
   publish:
     name: Publish to the update channel
     needs: nro
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -4,6 +4,7 @@
 #pragma once
 #include <bitset>
 #include <optional>
+#include "../arm64/VuMemoryAddress.h"
 
 //------------------------------------------------------------------
 // Micro VU - Reg Loading/Saving/Shuffling/Unpacking/Merging...
@@ -408,28 +409,22 @@ __fi void mVUaddrFix(mV, const a64::Register& gprReg)
 
 __fi std::optional<a64::MemOperand> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 offset, s32 offsetSS_)
 {
-	// if we had const prop for VIs, we could do that here..
+	std::uint16_t vi = 0;
 	if (srcreg != 0)
-		return std::nullopt;
+	{
+		if (!mVUlow.hasConstMemBase)
+			return std::nullopt;
+		vi = mVUlow.constMemBase;
+	}
 
 //    armMoveAddressToReg(REX, mVU.regs().Mem);
-    armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
-
-	const s32 addr = 0 + offset;
-	if (isVU1)
-	{
-//		return ptr[mVU.regs().Mem + ((addr & 0x3FFu) << 4) + offsetSS_];
-        armAsm->Add(REX, REX, ((addr & 0x3FFu) << 4) + offsetSS_);
-	}
-	else
-	{
-		if (addr & 0x400)
-			return std::nullopt;
-
-//		return ptr[mVU.regs().Mem + ((addr & 0xFFu) << 4) + offsetSS_];
-        armAsm->Add(REX, REX, ((addr & 0xFFu) << 4) + offsetSS_);
-	}
-    return a64::MemOperand(REX);
+	const auto byteOffset = VuMemoryAddress::constantOffset(isVU1, vi, offset, static_cast<std::uint32_t>(offsetSS_));
+	if (!byteOffset)
+		return std::nullopt;
+	armAsm->Ldr(REX, PTR_CPU(vuRegs[mVU.index].Mem));
+	if (*byteOffset)
+		armAsm->Add(REX, REX, *byteOffset);
+	return a64::MemOperand(REX);
 }
 
 //------------------------------------------------------------------

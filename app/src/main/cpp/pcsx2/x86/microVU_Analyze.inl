@@ -302,9 +302,20 @@ __fi void mVUanalyzeMOVE(mV, int Fs, int Ft)
 // LQx - LQ/LQD/LQI Opcodes
 //------------------------------------------------------------------
 
+__fi void mVUcaptureConstMemBase(mV, int xReg)
+{
+	// VI15 can vary between block entries while global const propagation is disabled.
+	if (!EmuConfig.Gamefixes.IbitHack && xReg > 0 && xReg < 15 && mVUconstReg[xReg].isValid)
+	{
+		mVUlow.hasConstMemBase = 1;
+		mVUlow.constMemBase = static_cast<u16>(mVUconstReg[xReg].regValue);
+	}
+}
+
 __fi void mVUanalyzeLQ(mV, int Ft, int Is, bool writeIs)
 {
 	analyzeVIreg1(mVU, Is, mVUlow.VI_read[0]);
+	mVUcaptureConstMemBase(mVU, Is);
 	analyzeReg2(mVU, Ft, mVUlow.VF_write, 1);
 	if (!Ft)
 	{
@@ -332,6 +343,7 @@ __fi void mVUanalyzeSQ(mV, int Fs, int It, bool writeIt)
 	mVUlow.isMemWrite = true;
 	analyzeReg1(mVU, Fs, mVUlow.VF_read[0]);
 	analyzeVIreg1(mVU, It, mVUlow.VI_read[0]);
+	mVUcaptureConstMemBase(mVU, It);
 	if (writeIt)
 	{
 		analyzeVIreg2(mVU, It, mVUlow.VI_write, 1);
