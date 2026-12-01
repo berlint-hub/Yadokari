@@ -32,6 +32,7 @@ struct AudioStreamParameters
 {
 	AudioExpansionMode expansion_mode = DEFAULT_EXPANSION_MODE;
 	bool minimal_output_latency = DEFAULT_OUTPUT_LATENCY_MINIMAL;
+	bool headphone_crossfeed = false;
 	u16 buffer_ms = DEFAULT_BUFFER_MS;
 	u16 output_latency_ms = DEFAULT_OUTPUT_LATENCY_MS;
 

@@ -17,6 +17,8 @@
 
 #include "Host/AudioStream.h"
 
+#include "Host/HeadphoneCrossfeed.h"
+
 #include "common/Assertions.h"
 #include "common/Console.h"
 #include "common/Error.h"
@@ -67,6 +69,7 @@ namespace
 		alignas(64) std::atomic<u32> m_raw_wpos{0};
 		alignas(64) std::atomic<u32> m_raw_rpos{0};
 		std::mutex m_process_mutex;
+		HeadphoneCrossfeed m_crossfeed;
 
 		std::thread m_thread;
 		std::atomic_bool m_quit{false};
@@ -120,6 +123,7 @@ void HorizonAudioStream::EmptyBuffer()
 	std::lock_guard<std::mutex> lock(m_process_mutex);
 	m_raw_rpos.store(m_raw_wpos.load(std::memory_order_acquire), std::memory_order_release);
 	AudioStream::EmptyBuffer();
+	m_crossfeed.Reset();
 }
 
 void HorizonAudioStream::SetStretchEnabled(bool enabled)
@@ -127,6 +131,7 @@ void HorizonAudioStream::SetStretchEnabled(bool enabled)
 	std::lock_guard<std::mutex> lock(m_process_mutex);
 	m_raw_rpos.store(m_raw_wpos.load(std::memory_order_acquire), std::memory_order_release);
 	AudioStream::SetStretchEnabled(enabled);
+	m_crossfeed.Reset();
 }
 
 void HorizonAudioStream::FillBuffer(AudioOutBuffer& buf)
@@ -135,9 +140,18 @@ void HorizonAudioStream::FillBuffer(AudioOutBuffer& buf)
 		std::lock_guard<std::mutex> lock(m_process_mutex);
 		DrainRawChunksLocked();
 		if (m_paused)
+		{
 			std::memset(buf.buffer, 0, BUFFER_BYTES);
+			m_crossfeed.Reset();
+		}
 		else
+		{
 			ReadFrames(static_cast<SampleType*>(buf.buffer), BUFFER_FRAMES);
+			if (m_volume == 0)
+				m_crossfeed.Reset();
+			else if (m_parameters.headphone_crossfeed)
+				m_crossfeed.Process(static_cast<SampleType*>(buf.buffer), BUFFER_FRAMES);
+		}
 	}
 	buf.data_size = BUFFER_BYTES;
 	buf.data_offset = 0;

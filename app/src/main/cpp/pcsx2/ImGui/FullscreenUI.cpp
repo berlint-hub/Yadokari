@@ -4624,6 +4624,12 @@ void FullscreenUI::DrawAudioSettingsPage()
 		FSUI_CSTR("Prevents the emulator from producing any audible sound."), "SPU2/Output", "OutputMuted",
 		false);
 
+#ifdef __SWITCH__
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_VOLUME_UP, "Headphone Crossfeed"),
+		FSUI_CSTR("Gently mixes low frequencies between stereo channels for more natural headphone listening. Switch audio output only."),
+		"SPU2/Output", "HeadphoneCrossfeed", false);
+#endif
+
 	MenuHeading(FSUI_CSTR("Backend Settings"));
 
 	DrawEnumSetting(

@@ -298,3 +298,10 @@ reading the logs and crash reports, recompiler conventions, known traps and the 
 [PCSX2_ARM64](https://github.com/pontos2024/PCSX2_ARM64) - ARMSX2 originally started off as a fork of developer Pontos work. 
 
 Thank you to [@fffathur](https://github.com/fffathur) and [@Vivimagic](https://github.com/Vivimagic) for creating and working on the logo!
+
+### Headphone crossfeed (Switch)
+
+In Audio settings, **Headphone Crossfeed** optionally mixes a small, low-pass-filtered
+amount of each stereo channel into the other for more natural headphone listening.
+It is off by default and applies to the Switch audout output only; it is not surround
+sound and does not increase volume. Changing it recreates the audio stream.
