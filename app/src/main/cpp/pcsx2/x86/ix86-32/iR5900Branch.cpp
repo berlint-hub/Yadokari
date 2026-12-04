@@ -5,6 +5,8 @@
 #include "R5900OpcodeTables.h"
 #include "x86/iR5900.h"
 
+#include "arm64/EEBranchEmit.h"
+
 #if !defined(__ANDROID__) && !defined(__SWITCH__)
 using namespace x86Emitter;
 #endif
@@ -42,6 +44,13 @@ static void recSetBranchEQ(int bne, int process, a64::Label *pj32Ptr)
 {
 	// TODO(Stenzek): This is suboptimal if the registers are in XMMs.
 	// If the constant register is already in a host register, we don't need the immediate...
+	bool branchEmitted = false;
+	const auto compareAgainstConstant = [&](const a64::Register& value, u64 constant) {
+		// The placeholder branch is inverted: BNE skips the taken block on equality, BEQ on inequality.
+		branchEmitted = EEBranchEmit::TryEmitZeroCompareBranch(*armAsm, value, constant, bne != 0, pj32Ptr);
+		if (!branchEmitted)
+			armAsm->Cmp(value, constant);
+	};
 
 	if (process & PROCESS_CONSTS)
 	{
@@ -51,11 +60,11 @@ static void recSetBranchEQ(int bne, int process, a64::Label *pj32Ptr)
 		const int regt = _checkX86reg(X86TYPE_GPR, _Rt_, MODE_READ);
 		if (regt >= 0) {
 //            xImm64Op(xCMP, xRegister64(regt), rax, g_cpuConstRegs[_Rs_].UD[0]);
-            armAsm->Cmp(a64::XRegister(regt), g_cpuConstRegs[_Rs_].UD[0]);
+			compareAgainstConstant(a64::XRegister(regt), g_cpuConstRegs[_Rs_].UD[0]);
         }
 		else {
 //            xImm64Op(xCMP, ptr64[&cpuRegs.GPR.r[_Rt_].UD[0]], rax, g_cpuConstRegs[_Rs_].UD[0]);
-            armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0])), g_cpuConstRegs[_Rs_].UD[0]);
+			compareAgainstConstant(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rt_].UD[0])), g_cpuConstRegs[_Rs_].UD[0]);
         }
 	}
 	else if (process & PROCESS_CONSTT)
@@ -66,11 +75,11 @@ static void recSetBranchEQ(int bne, int process, a64::Label *pj32Ptr)
 		const int regs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
 		if (regs >= 0) {
 //            xImm64Op(xCMP, xRegister64(regs), rax, g_cpuConstRegs[_Rt_].UD[0]);
-            armAsm->Cmp(a64::XRegister(regs), g_cpuConstRegs[_Rt_].UD[0]);
+			compareAgainstConstant(a64::XRegister(regs), g_cpuConstRegs[_Rt_].UD[0]);
         }
 		else {
 //            xImm64Op(xCMP, ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], rax, g_cpuConstRegs[_Rt_].UD[0]);
-            armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), g_cpuConstRegs[_Rt_].UD[0]);
+			compareAgainstConstant(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), g_cpuConstRegs[_Rt_].UD[0]);
         }
 	}
 	else
@@ -91,11 +100,11 @@ static void recSetBranchEQ(int bne, int process, a64::Label *pj32Ptr)
         }
 	}
 
-	if (bne) {
+	if (!branchEmitted && bne) {
 //        j32Ptr[0] = JE32(0);
         armAsm->B(pj32Ptr, a64::Condition::eq);
     }
-	else {
+	else if (!branchEmitted) {
 //        j32Ptr[0] = JNE32(0);
         armAsm->B(pj32Ptr, a64::Condition::ne);
     }
