@@ -116,28 +116,26 @@ static void recSetBranchL(int ltz, a64::Label *pj32Ptr)
 	const int regsxmm = _checkXMMreg(XMMTYPE_GPRREG, _Rs_, MODE_READ);
 	_eeFlushAllDirty();
 
+	// This is the inverted placeholder branch: BLTZ skips to the alternate path
+	// for non-negative values, while BGEZ skips for negative values.
+	const bool branch_if_negative = !ltz;
+	const auto emitBranch = [&](const a64::Register& value) {
+		EEBranchEmit::EmitSignBitBranch(*armAsm, value, branch_if_negative, pj32Ptr);
+	};
+
 	if (regsxmm >= 0)
 	{
 		armAsm->Fmov(RAX, a64::DRegister(regsxmm));
-		armAsm->Cmp(RAX, 0);
+		emitBranch(RAX);
 	}
-	else if (regs >= 0) {
-//        xCMP(xRegister64(regs), 0);
-        armAsm->Cmp(a64::XRegister(regs), 0);
-    }
-	else {
-//        xCMP(ptr64[&cpuRegs.GPR.r[_Rs_].UD[0]], 0);
-        armAsm->Cmp(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])), 0);
-    }
-
-	if (ltz) {
-//        j32Ptr[0] = JGE32(0);
-        armAsm->B(pj32Ptr, a64::Condition::ge);
-    }
-	else {
-//        j32Ptr[0] = JL32(0);
-        armAsm->B(pj32Ptr, a64::Condition::lt);
-    }
+	else if (regs >= 0)
+	{
+		emitBranch(a64::XRegister(regs));
+	}
+	else
+	{
+		emitBranch(armLoad64(PTR_CPU(cpuRegs.GPR.r[_Rs_].UD[0])));
+	}
 }
 
 //// BEQ

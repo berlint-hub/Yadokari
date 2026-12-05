@@ -25,4 +25,16 @@ inline bool TryEmitZeroCompareBranch(vixl::aarch64::MacroAssembler& masm,
 
 	return true;
 }
+
+// TBZ/TBNZ have a +/-32 KiB branch range. Use only for a nearby target; the EE
+// sign-branch recompiler targets the local alternate delay-slot path.
+inline void EmitSignBitBranch(vixl::aarch64::MacroAssembler& masm,
+	const vixl::aarch64::Register& value, bool branch_if_negative,
+	vixl::aarch64::Label* target)
+{
+	if (branch_if_negative)
+		masm.Tbnz(value, 63, target);
+	else
+		masm.Tbz(value, 63, target);
+}
 } // namespace EEBranchEmit
