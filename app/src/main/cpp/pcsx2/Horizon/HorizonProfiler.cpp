@@ -19,6 +19,7 @@
 #include "common/Console.h"
 #include "common/FileSystem.h"
 #include "common/Path.h"
+#include "common/SettingsInterface.h"
 #include "common/Threading.h"
 #include "common/Horizon/Horizon.h"
 
@@ -1337,11 +1338,15 @@ namespace
 	void LoadSettings()
 	{
 		Settings s;
-		s.log = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", false);
-		s.sample = Host::GetBaseBoolSettingValue("Horizon", "Profiler", false);
-		s.log_interval_s = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "PerformanceLogInterval", 5), 1, 600));
-		s.report_interval_s = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "ProfilerReportInterval", 30), 5, 3600));
-		s.sample_period_us = static_cast<u32>(std::clamp(Host::GetBaseIntSettingValue("Horizon", "ProfilerPeriodUs", 4000), 1000, 100000));
+		{
+			auto lock = Host::GetSettingsLock();
+			SettingsInterface* settings = Host::GetSettingsInterface();
+			s.log = settings->GetBoolValue("Horizon", "PerformanceLog", false);
+			s.sample = settings->GetBoolValue("Horizon", "Profiler", false);
+			s.log_interval_s = static_cast<u32>(std::clamp(settings->GetIntValue("Horizon", "PerformanceLogInterval", 5), 1, 600));
+			s.report_interval_s = static_cast<u32>(std::clamp(settings->GetIntValue("Horizon", "ProfilerReportInterval", 30), 5, 3600));
+			s.sample_period_us = static_cast<u32>(std::clamp(settings->GetIntValue("Horizon", "ProfilerPeriodUs", 4000), 1000, 100000));
+		}
 		s_settings = s;
 	}
 
@@ -1366,7 +1371,11 @@ u64 HorizonProfiler::GetTimeNs()
 
 bool HorizonProfiler::WantsGPUTiming()
 {
-	const bool wanted = Host::GetBaseBoolSettingValue("Horizon", "PerformanceLog", false);
+	bool wanted;
+	{
+		auto lock = Host::GetSettingsLock();
+		wanted = Host::GetSettingsInterface()->GetBoolValue("Horizon", "PerformanceLog", false);
+	}
 	s_gpu_timing_requested.store(wanted, std::memory_order_relaxed);
 	return wanted;
 }
