@@ -24,11 +24,12 @@ static Jit MakeVectorFlagsJit()
 static Jit MakeScalarFlagsJit()
 {
 	return Jit([&] {
-		armAsm->Fmov(a64::w0, V(0).S());
-		armAsm->Lsr(a64::w0, a64::w0, 31);
-		armAsm->Fcmeq(V(1).S(), V(0).S(), 0.0);
-		armAsm->Fmov(a64::w1, V(1).S());
+		// Must match the scalar path of mVUupdateFlags (microVU_Upper.inl).
+		armAsm->Fmov(a64::w1, V(0).S());
 		armAsm->Lsr(a64::w1, a64::w1, 31);
+		armAsm->Fcmeq(V(1).S(), V(0).S(), 0.0);
+		armAsm->Fmov(a64::w0, V(1).S());
+		armAsm->Lsr(a64::w0, a64::w0, 31);
 		armAsm->Orr(a64::w0, a64::w0, a64::Operand(a64::w1, a64::LSL, 4));
 	});
 }

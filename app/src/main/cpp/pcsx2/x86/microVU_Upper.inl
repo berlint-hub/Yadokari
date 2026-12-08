@@ -175,11 +175,12 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = a64::NoVReg,
 		// A scalar VU op only updates flags from lane X. Extract the raw sign bit and
 		// compare only lane X for zero, instead of loading lane weights and reducing four
 		// SIMD lanes (9 instructions). FCMEQ preserves the existing FPCR denormal behavior.
-		armAsm->Fmov(mReg, reg.S());
-		armAsm->Lsr(mReg, mReg, 31);
+		// Same layout as below: zero flag in bit 0, sign flag in bit 4.
+		armAsm->Fmov(gprT2, reg.S());
+		armAsm->Lsr(gprT2, gprT2, 31); // sign
 		armAsm->Fcmeq(RSSCRATCH, reg.S(), 0.0);
-		armAsm->Fmov(gprT2, RSSCRATCH);
-		armAsm->Lsr(gprT2, gprT2, 31);
+		armAsm->Fmov(mReg, RSSCRATCH);
+		armAsm->Lsr(mReg, mReg, 31); // zero
 		armAsm->Orr(mReg, mReg, a64::Operand(gprT2, a64::LSL, 4));
 	}
 	else

@@ -48,7 +48,8 @@ The Android app (Gradle, React Native UI, `app/src/main/java`) is inherited and 
   14 days) artifacts, and publishes the `.nro` plus `version.txt` (`sha=`, `date=`, `title=`) to the pre-release
   **`nightly-<branch>`** (`nightly` for the default branch, `master`). Concurrency cancels the previous run of a branch.
 - The app's **Update** menu downloads from the channel compiled into it (`ARMSX2_UPDATE_REPO`/`ARMSX2_UPDATE_TAG`),
-  overridable with `[Horizon] UpdateRepository` / `UpdateChannel` in `sdmc:/switch/armsx2/armsx2.ini`. So a build of
+  overridable with `[Horizon] UpdateRepository` / `UpdateChannel` in `sdmc:/switch/armsx2/armsx2.ini`. Pushes to
+  `arena/*` branches also publish to `nightly-arena` and overwrite the existing `nightly-arena-*`/`nightly-ccr-*` channels. So a build of
   a new branch only reaches the owner if their installed build follows that branch's channel (or they install it by hand).
 - To confirm a build is live: `curl -sL https://github.com/<repo>/releases/download/nightly-<branch>/version.txt`.
 - Local build: see README "Building". There is no devkitPro in a typical agent container; use the checks below
@@ -70,6 +71,8 @@ The Android app (Gradle, React Native UI, `app/src/main/java`) is inherited and 
    `test_lwr` (EE LWR vs the interpreter), `test_mmi` (MMI sequences from `arm64/MMIEmitters.h`),
    `test_clamptrack` (soundness of `ClampTracker` on random instruction streams), `test_movmsk`.
    A mutation (break the code on purpose, see the test fail) is a cheap check that a test tests something.
+   The whole suite must pass before a push: a failing test is a bug in the emitted code until shown otherwise
+   (`test_vu_scalar_flags` failed for a week while scalar VU ops had their MAC zero and sign flags swapped).
 3. **Struct layout / offsets**: compile a probe that stores `offsetof(...)` values into a global array with the
    same flags as `syntax-check.sh`, then read them back from the object's `.rodata` (`objcopy -O binary`).
 4. **Host unit tests** for pure frontend logic: `switch/app/tests/*.cpp` (build lines at the top of each file).
